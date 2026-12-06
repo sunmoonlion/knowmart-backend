@@ -89,6 +89,16 @@ class MarketRepository(Protocol):
     async def formal_listing_by_pin(
         self, owner_subject: str, method_id: uuid.UUID, version: int, *, scope: str
     ) -> Row | None: ...
+    async def formal_variants_of_listing(
+        self, parent_listing_id: uuid.UUID, *, lock: bool = False
+    ) -> list[Row]: ...
+    async def cascade_formal_variants(
+        self,
+        parent_listing_id: uuid.UUID,
+        *,
+        exclude_taken_down: bool = False,
+        **changes: Any,
+    ) -> None: ...
     async def trades_for_formal(self, method_ref_prefix: str) -> list[Row]: ...
 
     # 发布主体与资质

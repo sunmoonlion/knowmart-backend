@@ -429,6 +429,7 @@ class FormalSummonReturnIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source: str = Field(alias="from", min_length=1, max_length=64)
     ref: str | None = Field(default=None, max_length=256)
+    variant_listing_id: UUID | None = None
 
 
 @admin_router.get("/shops")
@@ -626,6 +627,7 @@ async def formal_summon_return(
             body.source,
             body.ref,
             settings.cross_app_sources(),
+            variant_listing_id=body.variant_listing_id,
         )
     )
 

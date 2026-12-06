@@ -236,6 +236,86 @@ def formal_ref(row):
     }
 
 
+def _build_intake_mode_entry(
+    *,
+    listing_id: uuid.UUID | str,
+    reference: dict[str, Any],
+    variant_meta: dict[str, Any],
+    title: str,
+    contract: dict[str, Any],
+) -> dict[str, Any]:
+    kind = variant_meta.get("variant_kind")
+    return {
+        "listing_id": str(listing_id),
+        "reference": reference,
+        "variant_kind": kind if kind in ("direct", "supply") else "supply",
+        "label": str(variant_meta.get("label") or contract.get("title") or title),
+        "applies_when": list(contract.get("applies_when") or []),
+        "public_inputs": list(contract.get("public_inputs") or []),
+        "access_summary": list(contract.get("access_summary") or []),
+        "per_action_approval_count": int(
+            contract.get("per_action_approval_count") or 0
+        ),
+    }
+
+
+def _variant_intake_mode_view(
+    child: Row, raw_modes: list[dict[str, Any]]
+) -> dict[str, Any]:
+    ref = formal_ref(child)
+    matched = next(
+        (
+            m
+            for m in raw_modes
+            if isinstance(m, dict) and m.get("reference") == ref
+        ),
+        None,
+    )
+    child_contract = child.get("public_contract") or {}
+    kind = (matched or {}).get("variant_kind")
+    return {
+        "listing_id": str(child["id"]),
+        "reference": ref,
+        "variant_kind": kind if kind in ("direct", "supply") else "supply",
+        "label": str(
+            (matched or {}).get("label")
+            or child_contract.get("title")
+            or child["title"]
+        ),
+        "applies_when": list(
+            (matched or {}).get("applies_when")
+            or child_contract.get("applies_when")
+            or []
+        ),
+        "public_inputs": list(
+            (matched or {}).get("public_inputs")
+            or child_contract.get("public_inputs")
+            or []
+        ),
+        "access_summary": list(
+            (matched or {}).get("access_summary")
+            or child_contract.get("access_summary")
+            or []
+        ),
+        "per_action_approval_count": int(
+            (matched or {}).get("per_action_approval_count")
+            or child_contract.get("per_action_approval_count")
+            or 0
+        ),
+    }
+
+
+def _flagged_texts_for_formal(row: Row) -> list[str]:
+    contract = row.get("public_contract") or {}
+    return [
+        str(row.get("title") or ""),
+        str(row.get("purpose") or ""),
+        *[str(x) for x in (contract.get("applies_when") or ())],
+        *[str(x) for x in (contract.get("excludes") or ())],
+        *[str(x) for x in ((contract.get("promises") or {}).values())],
+    ]
+
+
 class MarketService:
     def __init__(
         self,
@@ -747,6 +827,7 @@ class MarketService:
             if (
                 not row
                 or row["owner_subject"] != subject
+                or row.get("variant_of_listing_id") is not None
                 or row.get("method_kind") not in ("tool", "expert")
             ):
                 raise _missing("formal_listing")
@@ -765,7 +846,12 @@ class MarketService:
     async def permit_incubation(self, subject, listing_id, permission):
         async with self.repo.transaction():
             row = await self.repo.formal_listing(listing_id)
-            if not row or row["owner_subject"] != subject or row["scope"] != "public":
+            if (
+                not row
+                or row["owner_subject"] != subject
+                or row["scope"] != "public"
+                or row.get("variant_of_listing_id") is not None
+            ):
                 raise _missing("formal_listing")
             if row.get("method_kind") != "tool":
                 raise BadRequestError(
@@ -847,6 +933,32 @@ class MarketService:
             default_dir = suggested_tool_category(body.title, body.purpose)
         elif body.method_kind == "expert":
             default_dir = suggested_expert_category(body.title, body.purpose)
+        if body.variants:
+            if body.method_kind != "tool":
+                raise BadRequestError(
+                    "Only tool methods can co-list invocation variants",
+                    code="variant_parent_must_be_tool",
+                )
+            parent_ref_json = ref.model_dump(mode="json")
+            for v in body.variants:
+                if (
+                    not isinstance(v.variant, dict)
+                    or v.variant.get("variant_of") != parent_ref_json
+                    or v.variant.get("variant_kind") not in ("direct", "supply")
+                ):
+                    raise BadRequestError(
+                        "Variant does not match parent tool version",
+                        code="variant_parent_mismatch",
+                    )
+        combined_findings = sorted(
+            {
+                *body.review_findings,
+                *(f for v in body.variants for f in v.review_findings),
+            }
+        )
+        target_status = "pending" if combined_findings else "listed"
+        reviewed_at = None if combined_findings else self.now()
+        review_note = ", ".join(combined_findings) or "automatic self-use review"
         async with self.repo.transaction():
             row = await self.repo.submit_formal_listing(
                 dict(
@@ -865,18 +977,120 @@ class MarketService:
                     public_contract=public_contract,
                     title=body.title,
                     purpose=body.purpose,
-                    status="pending" if body.review_findings else "listed",
-                    reviewed_at=None if body.review_findings else self.now(),
-                    review_note=", ".join(body.review_findings)
-                    or "automatic self-use review",
+                    status=target_status,
+                    reviewed_at=reviewed_at,
+                    review_note=review_note,
                 )
             )
-            if row["digest"] != ref.digest or (
-                body.method_kind and row["method_kind"] != body.method_kind
+            if (
+                row["digest"] != ref.digest
+                or row.get("variant_of_listing_id") is not None
+                or (body.method_kind and row["method_kind"] != body.method_kind)
             ):
                 raise _conflict(
                     "Different frozen self-use version", "formal_listing_conflict"
                 )
+            if body.variants:
+                intake_modes: list[dict[str, Any]] = []
+                variant_results: list[dict[str, Any]] = []
+                keep_ids: set[uuid.UUID] = set()
+                for v in body.variants:
+                    v_contract = dict(v.public_contract or {})
+                    v_tags = [
+                        str(tag)
+                        for tag in (v_contract.get("domain_tags") or [])
+                        if isinstance(tag, str)
+                    ]
+                    v_row = await self.repo.submit_formal_listing(
+                        dict(
+                            id=uuid.uuid4(),
+                            variant_of_listing_id=row["id"],
+                            owner_subject=body.owner_subject,
+                            method_id=v.reference.method_id,
+                            version=v.reference.version,
+                            digest=v.reference.digest,
+                            delivery_digest=None,
+                            method_kind="expert",
+                            scope="self",
+                            publisher_id=None,
+                            category=DEFAULT_CATEGORY,
+                            directory_category=default_dir,
+                            domain_tags=v_tags,
+                            public_contract=v_contract,
+                            title=v.title,
+                            purpose=v.purpose,
+                            status=target_status,
+                            reviewed_at=reviewed_at,
+                            review_note=review_note,
+                        )
+                    )
+                    if (
+                        v_row["digest"] != v.reference.digest
+                        or v_row.get("variant_of_listing_id") != row["id"]
+                    ):
+                        raise _conflict(
+                            "Different frozen self-use variant",
+                            "formal_listing_conflict",
+                        )
+                    if (
+                        v_row["status"] not in ("taken_down", "rejected")
+                        and v_row["status"] != target_status
+                    ):
+                        await self.repo.update_formal_listing(
+                            v_row["id"],
+                            status=target_status,
+                            reviewed_at=reviewed_at,
+                            review_note=review_note,
+                        )
+                        v_row = {**v_row, "status": target_status}
+                    keep_ids.add(v_row["id"])
+                    v_ref = formal_ref(v_row)
+                    intake_modes.append(
+                        _build_intake_mode_entry(
+                            listing_id=v_row["id"],
+                            reference=v_ref,
+                            variant_meta=v.variant,
+                            title=v.title,
+                            contract=v_contract,
+                        )
+                    )
+                    variant_results.append(
+                        {
+                            "listing_id": str(v_row["id"]),
+                            "reference": v_ref,
+                            "status": v_row["status"],
+                        }
+                    )
+                for old_child in await self.repo.formal_variants_of_listing(
+                    row["id"], lock=True
+                ):
+                    if (
+                        old_child["id"] not in keep_ids
+                        and old_child["status"] != "taken_down"
+                    ):
+                        await self.repo.update_formal_listing(
+                            old_child["id"], status="withdrawn"
+                        )
+                merged_contract = {**public_contract, "intake_modes": intake_modes}
+                parent_updates: dict[str, Any] = {"public_contract": merged_contract}
+                if (
+                    row["status"] not in ("taken_down", "rejected")
+                    and row["status"] != target_status
+                ):
+                    parent_updates |= {
+                        "status": target_status,
+                        "reviewed_at": reviewed_at,
+                        "review_note": review_note,
+                    }
+                await self.repo.update_formal_listing(row["id"], **parent_updates)
+                row = {**row, **parent_updates}
+                return {
+                    "listing_id": str(row["id"]),
+                    "reference": formal_ref(row),
+                    "scope": "self",
+                    "status": row["status"],
+                    "variants": variant_results,
+                }
             return {
                 "listing_id": str(row["id"]),
                 "reference": formal_ref(row),
@@ -938,8 +1152,25 @@ class MarketService:
             await self._qualified(subject, prelim_regulated)
         ref = body.reference.model_dump(mode="json")
         ready = await self._formal_version(subject, ref)
+        if ready.get("variant") is not None:
+            raise BadRequestError(
+                "Variant methods must be co-listed via their parent tool method",
+                code="variant_requires_parent_listing",
+            )
         if ready.get("method_kind") not in ("tool", "expert"):
             raise BadGatewayError("Missing frozen method classification")
+        raw_variants = list(ready.get("variants") or [])
+        if raw_variants:
+            if ready["method_kind"] != "tool":
+                raise BadGatewayError("Only tool methods may carry co-listed variants")
+            for v in raw_variants:
+                v_meta = v.get("variant") if isinstance(v, dict) else None
+                if (
+                    not isinstance(v_meta, dict)
+                    or v_meta.get("variant_of") != ref
+                    or v_meta.get("variant_kind") not in ("direct", "supply")
+                ):
+                    raise BadGatewayError("Invalid co-listed variant delivery")
         regulated, dir_cat = resolve_formal_categories(
             body.category,
             body.directory_category,
@@ -981,7 +1212,7 @@ class MarketService:
                     "This formal method was taken down by the platform",
                     "listing_taken_down",
                 )
-            if any(
+            if row.get("variant_of_listing_id") is not None or any(
                 row[k] != fields[k]
                 for k in (
                     "digest",
@@ -1003,14 +1234,115 @@ class MarketService:
             if row["status"] == "withdrawn":
                 updates["status"] = "pending"
                 updates["delist_reason"] = None
+            variant_summaries: list[dict[str, Any]] = []
+            if raw_variants:
+                intake_modes: list[dict[str, Any]] = []
+                keep_ids: set[uuid.UUID] = set()
+                has_pending_child = False
+                for v in raw_variants:
+                    v_ref = v["reference"]
+                    v_contract = dict(v.get("public_contract") or {})
+                    v_tags = [
+                        str(tag)
+                        for tag in (v_contract.get("domain_tags") or [])
+                        if isinstance(tag, str)
+                    ]
+                    v_fields = dict(
+                        id=uuid.uuid4(),
+                        variant_of_listing_id=row["id"],
+                        owner_subject=subject,
+                        method_id=uuid.UUID(str(v_ref["method_id"])),
+                        version=int(v_ref["version"]),
+                        digest=str(v_ref["digest"]),
+                        delivery_digest=str(v["delivery_digest"]),
+                        title=str(v["title"]),
+                        purpose=str(v["purpose"]),
+                        method_kind="expert",
+                        category=regulated,
+                        directory_category=updates.get(
+                            "directory_category", row.get("directory_category")
+                        ),
+                        domain_tags=v_tags,
+                        public_contract=v_contract,
+                        price=None,
+                        publisher_id=publisher["id"],
+                        scope="public",
+                        status="pending",
+                    )
+                    v_row = await self.repo.submit_formal_listing(v_fields)
+                    if v_row["status"] == "taken_down":
+                        raise _conflict(
+                            "A co-listed variant was taken down by the platform",
+                            "listing_taken_down",
+                        )
+                    if v_row.get("variant_of_listing_id") != row["id"] or any(
+                        v_row[k] != v_fields[k]
+                        for k in (
+                            "digest",
+                            "delivery_digest",
+                            "category",
+                            "publisher_id",
+                            "method_kind",
+                        )
+                    ):
+                        raise _conflict(
+                            "Variant listing already has another review scope",
+                            "formal_listing_conflict",
+                        )
+                    v_updates: dict[str, Any] = {}
+                    if v_row.get("directory_category") != v_fields["directory_category"]:
+                        v_updates["directory_category"] = v_fields["directory_category"]
+                    if v_row["status"] == "withdrawn":
+                        v_updates["status"] = "pending"
+                        v_updates["delist_reason"] = None
+                    if v_updates:
+                        await self.repo.update_formal_listing(v_row["id"], **v_updates)
+                        v_row = {**v_row, **v_updates}
+                    if v_row["status"] == "pending":
+                        has_pending_child = True
+                    keep_ids.add(v_row["id"])
+                    intake_modes.append(
+                        _build_intake_mode_entry(
+                            listing_id=v_row["id"],
+                            reference=formal_ref(v_row),
+                            variant_meta=v["variant"],
+                            title=v_row["title"],
+                            contract=v_contract,
+                        )
+                    )
+                    variant_summaries.append(
+                        {
+                            "listing_id": str(v_row["id"]),
+                            "reference": formal_ref(v_row),
+                            "status": v_row["status"],
+                        }
+                    )
+                for old_child in await self.repo.formal_variants_of_listing(
+                    row["id"], lock=True
+                ):
+                    if (
+                        old_child["id"] not in keep_ids
+                        and old_child["status"] != "taken_down"
+                    ):
+                        await self.repo.update_formal_listing(
+                            old_child["id"], status="withdrawn"
+                        )
+                merged_contract = {**public_contract, "intake_modes": intake_modes}
+                if row.get("public_contract") != merged_contract:
+                    updates["public_contract"] = merged_contract
+                if has_pending_child and row["status"] == "listed":
+                    updates["status"] = "pending"
             if updates:
                 await self.repo.update_formal_listing(row["id"], **updates)
                 row = {**row, **updates}
-            return {
+            out: dict[str, Any] = {
                 "listing_id": str(row["id"]),
                 "status": row["status"],
                 "reference": ref,
             }
+            if variant_summaries:
+                out["variants"] = variant_summaries
+            return out
 
     async def _formal_qualified(self, row):
         if (
@@ -1027,6 +1359,11 @@ class MarketService:
         allowed = ("pending",) if approve else ("pending", "listed", "withdrawn")
         if not row or row["status"] not in allowed:
             raise _missing("formal_listing")
+        if row.get("variant_of_listing_id") is not None:
+            raise BadRequestError(
+                "Review the parent tool listing instead",
+                code="variant_requires_parent_listing",
+            )
         if row["owner_subject"] == operator:
             raise BadRequestError(
                 "An author cannot review their own listing", code="formal_self_review"
@@ -1036,10 +1373,14 @@ class MarketService:
         return row
 
     async def review_formal(self, operator, listing_id, decision):
+        original_children: list[Row] = []
         if decision.approve:
             async with self.repo.transaction():
                 original = await self._reviewable_formal(
                     operator, listing_id, True, lock=False
+                )
+                original_children = await self.repo.formal_variants_of_listing(
+                    listing_id, lock=False
                 )
             if original["scope"] == "public":
                 await self._formal_version(
@@ -1047,22 +1388,47 @@ class MarketService:
                     formal_ref(original),
                     expected=original["delivery_digest"],
                 )
+                for child in original_children:
+                    if child["status"] == "pending":
+                        await self._formal_version(
+                            child["owner_subject"],
+                            formal_ref(child),
+                            expected=child["delivery_digest"],
+                        )
         async with self.repo.transaction():
             row = await self._reviewable_formal(
                 operator, listing_id, decision.approve, lock=True
             )
-            if decision.approve and row != original:
+            children = await self.repo.formal_variants_of_listing(listing_id, lock=True)
+            if decision.approve and (
+                row != original
+                or [c["id"] for c in children if c["status"] == "pending"]
+                != [c["id"] for c in original_children if c["status"] == "pending"]
+            ):
                 raise _conflict(
                     "Listing changed during review", "formal_listing_conflict"
                 )
             state = "listed" if decision.approve else "rejected"
+            now = self.now()
             await self.repo.update_formal_listing(
                 listing_id,
                 status=state,
                 reviewed_by=operator,
-                reviewed_at=self.now(),
+                reviewed_at=now,
                 review_note=decision.note,
             )
+            for child in children:
+                if child["status"] == "taken_down":
+                    continue
+                if decision.approve and child["status"] != "pending":
+                    continue
+                await self.repo.update_formal_listing(
+                    child["id"],
+                    status=state,
+                    reviewed_by=operator,
+                    reviewed_at=now,
+                    review_note=decision.note,
+                )
             return {"listing_id": str(listing_id), "status": state}
 
     async def withdraw_formal(self, subject, listing_id):
@@ -1070,6 +1436,11 @@ class MarketService:
             row = await self.repo.formal_listing(listing_id)
             if not row or row["owner_subject"] != subject:
                 raise _missing("formal_listing")
+            if row.get("variant_of_listing_id") is not None:
+                raise BadRequestError(
+                    "Withdraw the parent tool listing instead",
+                    code="variant_requires_parent_listing",
+                )
             if row["status"] == "taken_down":
                 raise _conflict(
                     "Listing was taken down by the platform", "listing_taken_down"
@@ -1082,6 +1453,12 @@ class MarketService:
                 await self.repo.update_formal_listing(
                     listing_id, status="withdrawn", incubation_scope="none"
                 )
+            await self.repo.cascade_formal_variants(
+                listing_id,
+                exclude_taken_down=True,
+                status="withdrawn",
+                incubation_scope="none",
+            )
             return {"listing_id": str(listing_id), "status": "withdrawn"}
 
     async def _acquirable_formal(self, subject, listing_id, runtime, *, lock):
@@ -1089,7 +1466,15 @@ class MarketService:
         allowed_states = ("listed", "withdrawn") if runtime else ("listed",)
         if not row or row["scope"] != "public" or row["status"] not in allowed_states:
             raise _missing("formal_listing")
-        if runtime and not await self.repo.has_formal_acquisition(listing_id, subject):
+        parent_id = row.get("variant_of_listing_id")
+        if not runtime and parent_id is not None:
+            raise BadRequestError(
+                "Acquire the parent tool listing instead",
+                code="variant_requires_parent_listing",
+            )
+        if runtime and not await self.repo.has_formal_acquisition(
+            parent_id or listing_id, subject
+        ):
             raise _missing("formal_acquisition")
         await self._formal_qualified(row)
         return row
@@ -1215,7 +1600,7 @@ class MarketService:
         today = self.now().date()
         async with self.repo.transaction():
             row = await self.repo.formal_listing(listing_id, lock=False)
-            if row is None:
+            if row is None or row.get("variant_of_listing_id") is not None:
                 raise _missing("formal_listing")
             owned = row["owner_subject"] == viewer
             acquired = await self.repo.has_formal_acquisition(listing_id, viewer)
@@ -1234,6 +1619,7 @@ class MarketService:
                     )
                 ):
                     raise _missing("formal_listing")
+            children = await self.repo.formal_variants_of_listing(row["id"], lock=False)
             versions = await self.repo.formal_versions_of_method(
                 row["owner_subject"],
                 row["method_id"],
@@ -1292,7 +1678,35 @@ class MarketService:
                         "licenses": lics,
                     }
             reviews = await self.repo.reviews_for(str(row["method_id"]))
-            raw_contract = row.get("public_contract") or {}
+            raw_contract = dict(row.get("public_contract") or {})
+            raw_modes = list(raw_contract.get("intake_modes") or [])
+            mode_order = {
+                str(m.get("listing_id")): idx
+                for idx, m in enumerate(raw_modes)
+                if isinstance(m, dict) and m.get("listing_id")
+            }
+            active_children = [
+                c
+                for c in children
+                if (
+                    c["status"] == "listed"
+                    if owned
+                    else (
+                        c["status"] == "listed"
+                        or (c["status"] == "withdrawn" and acquired)
+                    )
+                )
+            ]
+            active_intake_modes = sorted(
+                [_variant_intake_mode_view(c, raw_modes) for c in active_children],
+                key=lambda m: (
+                    mode_order.get(m["listing_id"], 9999),
+                    0 if m["variant_kind"] == "direct" else 1,
+                    m["label"],
+                    m["listing_id"],
+                ),
+            )
+            raw_contract["intake_modes"] = active_intake_modes
             method_kind = row.get("method_kind") or "expert"
             stamp = (
                 row.get("reviewed_at") or row.get("updated_at") or row.get("created_at")
@@ -1308,7 +1722,7 @@ class MarketService:
                 "owned": owned,
                 "acquired": bool(acquired),
                 "summonable": bool(
-                    method_kind == "expert"
+                    (method_kind == "expert" or bool(active_intake_modes))
                     and (owned or row["status"] == "listed" or acquired)
                 ),
                 "category": category_view(dir_code, tool=method_kind == "tool"),
@@ -1350,6 +1764,8 @@ class MarketService:
         source: str,
         ref: str | None,
         sources: dict[str, Any],
+        *,
+        variant_listing_id: uuid.UUID | None = None,
     ) -> Row:
         from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -1362,9 +1778,41 @@ class MarketService:
                 "There is no registered place to return to", code="no_return_target"
             )
         detail = await self.formal_detail(viewer, listing_id)
+        if not detail["summonable"]:
+            raise BadRequestError(
+                "This method cannot be summoned directly",
+                code="formal_not_summonable",
+            )
+        if detail["method_kind"] == "tool":
+            modes = list(detail["public_contract"].get("intake_modes") or [])
+            if not modes:
+                raise BadRequestError(
+                    "This tool has no summonable intake mode",
+                    code="formal_not_summonable",
+                )
+            if variant_listing_id is not None:
+                chosen_mode = next(
+                    (
+                        m
+                        for m in modes
+                        if m.get("listing_id") == str(variant_listing_id)
+                    ),
+                    None,
+                )
+                if chosen_mode is None:
+                    raise _missing("formal_listing")
+            else:
+                chosen_mode = modes[0]
+            pin = chosen_mode["reference"]
+        else:
+            if variant_listing_id is not None:
+                raise BadRequestError(
+                    "Expert listing has no variant modes",
+                    code="variant_not_applicable",
+                )
+            pin = detail["reference"]
         if not detail["owned"]:
             await self.acquire_formal(viewer, listing_id)
-        pin = detail["reference"]
         parts = urlsplit(target)
         query = [
             (k, v)
@@ -2215,6 +2663,7 @@ class MarketService:
                 or row["owner_subject"] != subject
                 or row["scope"] != "public"
                 or row["status"] != "listed"
+                or row.get("variant_of_listing_id") is not None
                 or row.get("method_kind") != expected_kind
             ):
                 raise _missing("formal_listing")
@@ -2659,24 +3108,13 @@ class MarketAdmin:
                     ],
                 }
             )
-        return {
-            "publishers": publishers,
-            "approved_publishers": approved,
-            "licenses": [
-                license_view(lic, today=today)
-                for lic in await self.repo.pending_licenses()
-            ],
-            "knowledge": [
-                {
-                    **listing_view(item, viewer=None, admin=True),
-                    "flagged": flagged(
-                        item["title"], item["description"], item["sample"]
-                    ),
-                }
-                for item in await self.repo.pending_listings()
-            ],
-            "experts": experts,
-            "formal_listings": [
+        formal_queue: list[Row] = []
+        for r in await self.repo.pending_formal_listings(0, PAGE_SIZE * 4):
+            children = await self.repo.formal_variants_of_listing(r["id"], lock=False)
+            scan_texts = _flagged_texts_for_formal(r)
+            for c in children:
+                scan_texts.extend(_flagged_texts_for_formal(c))
+            formal_queue.append(
                 {
                     "listing_id": str(r["id"]),
                     "reference": formal_ref(r),
@@ -2705,35 +3143,43 @@ class MarketAdmin:
                         title=r["title"],
                         purpose=r["purpose"],
                     ),
+                    "variants": [
+                        {
+                            "listing_id": str(c["id"]),
+                            "reference": formal_ref(c),
+                            "title": c["title"],
+                            "purpose": c["purpose"],
+                            "status": c["status"],
+                            "public_contract": formal_contract_view(
+                                c.get("public_contract") or {},
+                                method_kind="expert",
+                                title=c["title"],
+                                purpose=c["purpose"],
+                            ),
+                        }
+                        for c in children
+                    ],
+                    "flagged": flagged(*scan_texts),
+                }
+            )
+        return {
+            "publishers": publishers,
+            "approved_publishers": approved,
+            "licenses": [
+                license_view(lic, today=today)
+                for lic in await self.repo.pending_licenses()
+            ],
+            "knowledge": [
+                {
+                    **listing_view(item, viewer=None, admin=True),
                     "flagged": flagged(
-                        r["title"],
-                        r["purpose"],
-                        *[
-                            str(x)
-                            for x in (
-                                (r.get("public_contract") or {}).get("applies_when")
-                                or ()
-                            )
-                        ],
-                        *[
-                            str(x)
-                            for x in (
-                                (r.get("public_contract") or {}).get("excludes") or ()
-                            )
-                        ],
-                        *[
-                            str(x)
-                            for x in (
-                                (
-                                    (r.get("public_contract") or {}).get("promises")
-                                    or {}
-                                ).values()
-                            )
-                        ],
+                        item["title"], item["description"], item["sample"]
                     ),
                 }
-                for r in await self.repo.pending_formal_listings(0, PAGE_SIZE * 4)
+                for item in await self.repo.pending_listings()
             ],
+            "experts": experts,
+            "formal_listings": formal_queue,
         }
 
     async def document(self, document_id: str) -> Row:
@@ -2847,6 +3293,14 @@ class MarketAdmin:
         ):
             await self.repo.update_formal_listing(
                 formal["id"],
+                status="withdrawn",
+                incubation_scope="none",
+                delist_reason="qualification_revoked",
+                review_note=note[:2000],
+            )
+            await self.repo.cascade_formal_variants(
+                formal["id"],
+                exclude_taken_down=True,
                 status="withdrawn",
                 incubation_scope="none",
                 delist_reason="qualification_revoked",
@@ -3017,12 +3471,28 @@ class MarketAdmin:
             formal = await self.repo.formal_listing(_uuid(target_id))
             if formal is None:
                 raise _missing("formal_listing")
+            if formal.get("variant_of_listing_id") is not None:
+                formal = await self.repo.formal_listing(
+                    formal["variant_of_listing_id"]
+                )
+                if formal is None:
+                    raise _missing("formal_listing")
             review_note = f"违规下架：{note}" if violation else note
+            delist_reason = "violation" if violation else "operator_takedown"
             await self.repo.update_formal_listing(
                 formal["id"],
                 status="taken_down",
                 incubation_scope="none",
-                delist_reason="violation" if violation else "operator_takedown",
+                delist_reason=delist_reason,
+                review_note=review_note,
+                reviewed_by=reviewer,
+                reviewed_at=now,
+            )
+            await self.repo.cascade_formal_variants(
+                formal["id"],
+                status="taken_down",
+                incubation_scope="none",
+                delist_reason=delist_reason,
                 review_note=review_note,
                 reviewed_by=reviewer,
                 reviewed_at=now,
@@ -3142,6 +3612,14 @@ class MarketAdmin:
                 ):
                     await self.repo.update_formal_listing(
                         formal["id"],
+                        status="withdrawn",
+                        incubation_scope="none",
+                        delist_reason="license_expired",
+                        review_note="资质已过期，已撤回公开",
+                    )
+                    await self.repo.cascade_formal_variants(
+                        formal["id"],
+                        exclude_taken_down=True,
                         status="withdrawn",
                         incubation_scope="none",
                         delist_reason="license_expired",
@@ -3321,6 +3799,7 @@ def formal_contract_view(
         "has_blind_review": bool(raw.get("has_blind_review")),
         "per_action_approval_count": int(raw.get("per_action_approval_count") or 0),
         "domain_tags": list(raw.get("domain_tags") or []),
+        "intake_modes": list(raw.get("intake_modes") or []),
     }
 
 

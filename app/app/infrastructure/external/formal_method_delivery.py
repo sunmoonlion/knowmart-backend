@@ -44,6 +44,19 @@ class DeliveredSkill(SkillDependency):
     files: list[DeliveredFile] = Field(min_length=1, max_length=256)
 
 
+class VariantDeliveryReceipt(DeliveryDocument):
+    reference: FormalReference
+    delivery_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    title: str = Field(min_length=1, max_length=20000)
+    purpose: str = Field(min_length=1, max_length=20000)
+    method_kind: Literal["expert"] = "expert"
+    public_contract: dict[str, Any] | None = None
+    variant: dict[str, Any]
+    skill_dependencies: list[SkillDependency] = Field(
+        default_factory=list, max_length=1001
+    )
+
+
 class DeliveryReceipt(DeliveryDocument):
     method_kind: Literal["tool", "expert"] | None = None
     contract: Literal["knowbench/formal-method-delivery/v1"]
@@ -53,6 +66,8 @@ class DeliveryReceipt(DeliveryDocument):
     title: str = Field(min_length=1, max_length=20000)
     purpose: str = Field(min_length=1, max_length=20000)
     public_contract: dict[str, Any] | None = None
+    variant: dict[str, Any] | None = None
+    variants: list[VariantDeliveryReceipt] = Field(default_factory=list, max_length=16)
     skill_dependencies: list[SkillDependency] = Field(max_length=1001)
     package: DeliveredSkill | None = None
 

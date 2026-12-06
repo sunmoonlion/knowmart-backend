@@ -339,9 +339,24 @@ class FormalListing(Base):
             "status IN ('pending','listed','withdrawn','rejected','taken_down')",
             name="ck_formal_listing_status",
         ),
+        CheckConstraint(
+            "variant_of_listing_id IS NULL OR ("
+            "method_kind = 'expert' "
+            "AND incubation_scope = 'none' "
+            "AND price IS NULL "
+            "AND variant_of_listing_id <> id"
+            ")",
+            name="ck_formal_variant_listing",
+        ),
+        Index("ix_formal_listing_variant_parent", "variant_of_listing_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    variant_of_listing_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("formal_method_listing.id", ondelete="CASCADE"),
+        nullable=True,
+    )
     owner_subject: Mapped[str] = mapped_column(String(512))
     method_id: Mapped[uuid.UUID] = mapped_column()
     version: Mapped[int] = mapped_column()

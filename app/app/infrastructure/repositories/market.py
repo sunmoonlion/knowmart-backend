@@ -147,7 +147,10 @@ class SqlMarketRepository:
     async def pending_formal_listings(self, offset, limit):
         stmt = (
             select(FormalListing)
-            .where(FormalListing.status == "pending")
+            .where(
+                FormalListing.status == "pending",
+                FormalListing.variant_of_listing_id.is_(None),
+            )
             .order_by(FormalListing.id)
         )
         return [
@@ -189,6 +192,11 @@ class SqlMarketRepository:
             if not row.domain_tags and fields.get("domain_tags"):
                 row.domain_tags = fields["domain_tags"]
                 changed = True
+            if row.variant_of_listing_id is None and fields.get(
+                "variant_of_listing_id"
+            ):
+                row.variant_of_listing_id = fields["variant_of_listing_id"]
+                changed = True
             if changed:
                 await self.session.flush()
         return _row(row)
@@ -229,7 +237,10 @@ class SqlMarketRepository:
         purchased = (
             select(FormalAcquisition.listing_id)
             .where(
-                FormalAcquisition.listing_id == FormalListing.id,
+                FormalAcquisition.listing_id
+                == func.coalesce(
+                    FormalListing.variant_of_listing_id, FormalListing.id
+                ),
                 FormalAcquisition.buyer_subject == subject,
             )
             .exists()
@@ -292,10 +303,15 @@ class SqlMarketRepository:
         await self.session.execute(
             update(FormalListing)
             .where(
-                FormalListing.owner_subject == row["owner_subject"],
-                FormalListing.method_id == row["method_id"],
-                FormalListing.version == row["version"],
-                FormalListing.digest == row["digest"],
+                or_(
+                    (
+                        (FormalListing.owner_subject == row["owner_subject"])
+                        & (FormalListing.method_id == row["method_id"])
+                        & (FormalListing.version == row["version"])
+                        & (FormalListing.digest == row["digest"])
+                    ),
+                    FormalListing.variant_of_listing_id == row["id"],
+                )
             )
             .values(directory_category=code, updated_at=func.now())
         )
@@ -349,6 +365,7 @@ class SqlMarketRepository:
                 visible,
                 FormalListing.method_kind == method_kind,
                 FormalListing.status == "listed",
+                FormalListing.variant_of_listing_id.is_(None),
             )
             .order_by(
                 FormalListing.method_id,
@@ -394,7 +411,10 @@ class SqlMarketRepository:
                 ),
             )
             .outerjoin(MethodClassification, self.classification_join())
-            .where(FormalListing.owner_subject == subject)
+            .where(
+                FormalListing.owner_subject == subject,
+                FormalListing.variant_of_listing_id.is_(None),
+            )
         )
         if after:
             stmt = stmt.where(FormalListing.id > after)
@@ -501,7 +521,11 @@ class SqlMarketRepository:
         )
         if public and include_acquired:
             acquired = base.join(
-                FormalAcquisition, FormalAcquisition.listing_id == FormalListing.id
+                FormalAcquisition,
+                FormalAcquisition.listing_id
+                == func.coalesce(
+                    FormalListing.variant_of_listing_id, FormalListing.id
+                ),
             ).where(
                 FormalAcquisition.buyer_subject == owner,
                 FormalListing.scope == "public",
@@ -575,6 +599,7 @@ class SqlMarketRepository:
             .where(
                 FormalListing.owner_subject == owner_subject,
                 FormalListing.method_id == method_id,
+                FormalListing.variant_of_listing_id.is_(None),
                 visible,
             )
             .order_by(FormalListing.version.desc(), FormalListing.scope)
@@ -593,6 +618,7 @@ class SqlMarketRepository:
             .where(
                 FormalListing.owner_subject == owner,
                 FormalListing.status == "listed",
+                FormalListing.variant_of_listing_id.is_(None),
                 public_formal_listing(today),
             )
             .order_by(
@@ -612,6 +638,7 @@ class SqlMarketRepository:
             FormalListing.publisher_id == publisher_id,
             FormalListing.scope == "public",
             FormalListing.status.in_(("pending", "listed")),
+            FormalListing.variant_of_listing_id.is_(None),
         ]
         if category is not None:
             where.append(FormalListing.category == category)
@@ -630,6 +657,32 @@ class SqlMarketRepository:
             )
         )
         return None if row is None else _row(row)
+
+    async def formal_variants_of_listing(
+        self, parent_listing_id: uuid.UUID, *, lock: bool = False
+    ) -> list[dict[str, Any]]:
+        stmt = (
+            select(FormalListing)
+            .where(FormalListing.variant_of_listing_id == parent_listing_id)
+            .order_by(FormalListing.id)
+        )
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        return [_row(r) for r in await self.session.scalars(stmt)]
+
+    async def cascade_formal_variants(
+        self,
+        parent_listing_id: uuid.UUID,
+        *,
+        exclude_taken_down: bool = False,
+        **changes: Any,
+    ) -> None:
+        where = [FormalListing.variant_of_listing_id == parent_listing_id]
+        if exclude_taken_down:
+            where.append(FormalListing.status != "taken_down")
+        await self.session.execute(
+            update(FormalListing).where(*where).values(updated_at=func.now(), **changes)
+        )
 
     # ---------- 发布主体与资质 ----------
     async def publisher_of(
@@ -977,6 +1030,7 @@ class SqlMarketRepository:
                 )
                 .where(
                     FormalListing.status == "listed",
+                    FormalListing.variant_of_listing_id.is_(None),
                     public_formal_listing(today),
                 )
                 .distinct(FormalListing.owner_subject, FormalListing.method_id)

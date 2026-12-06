@@ -261,7 +261,11 @@ class ExpertCatalog:
                         "per_action_approval_count": int(
                             raw_contract.get("per_action_approval_count") or 0
                         ),
+                        "intake_modes": list(raw_contract.get("intake_modes") or []),
                     },
+                    "summonable": bool(
+                        kind == "expert" or bool(raw_contract.get("intake_modes"))
+                    ),
                 }
             )
         chosen.sort(key=lambda item: item.get("listing_id") or item.get("knowbot_id"))

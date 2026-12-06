@@ -407,6 +407,19 @@ class FormalUseQuery(Strict):
     references: list[FormalReference] = Field(min_length=1, max_length=100)
 
 
+class FormalSelfVariantIn(Strict):
+    model_config = ConfigDict(str_strip_whitespace=False)
+    reference: FormalReference
+    title: str = Field(min_length=1, max_length=20000)
+    purpose: str = Field(min_length=1, max_length=20000)
+    review_findings: list[Literal["outputs_missing", "flagged_word"]] = Field(
+        default_factory=list, max_length=2
+    )
+    method_kind: Literal["expert"] = "expert"
+    public_contract: dict[str, Any] = Field(default_factory=dict)
+    variant: dict[str, Any] = Field(default_factory=dict)
+
+
 class FormalSelfListingIn(Strict):
     method_kind: Literal["tool", "expert"] | None = None
     model_config = ConfigDict(str_strip_whitespace=False)
@@ -419,6 +432,7 @@ class FormalSelfListingIn(Strict):
     )
     public_contract: dict[str, Any] = Field(default_factory=dict)
     directory_category: str | None = Field(default=None, min_length=1, max_length=64)
+    variants: list[FormalSelfVariantIn] = Field(default_factory=list, max_length=16)
 
 
 class FormalDeliveryIn(Strict):
