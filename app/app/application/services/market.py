@@ -264,11 +264,7 @@ def _variant_intake_mode_view(
 ) -> dict[str, Any]:
     ref = formal_ref(child)
     matched = next(
-        (
-            m
-            for m in raw_modes
-            if isinstance(m, dict) and m.get("reference") == ref
-        ),
+        (m for m in raw_modes if isinstance(m, dict) and m.get("reference") == ref),
         None,
     )
     child_contract = child.get("public_contract") or {}
@@ -1290,7 +1286,10 @@ class MarketService:
                             "formal_listing_conflict",
                         )
                     v_updates: dict[str, Any] = {}
-                    if v_row.get("directory_category") != v_fields["directory_category"]:
+                    if (
+                        v_row.get("directory_category")
+                        != v_fields["directory_category"]
+                    ):
                         v_updates["directory_category"] = v_fields["directory_category"]
                     if v_row["status"] == "withdrawn":
                         v_updates["status"] = "pending"
@@ -3472,9 +3471,7 @@ class MarketAdmin:
             if formal is None:
                 raise _missing("formal_listing")
             if formal.get("variant_of_listing_id") is not None:
-                formal = await self.repo.formal_listing(
-                    formal["variant_of_listing_id"]
-                )
+                formal = await self.repo.formal_listing(formal["variant_of_listing_id"])
                 if formal is None:
                     raise _missing("formal_listing")
             review_note = f"违规下架：{note}" if violation else note
@@ -3796,7 +3793,13 @@ def formal_contract_view(
         "what_to_return": list(raw.get("what_to_return") or []),
         "access_summary": list(raw.get("access_summary") or []),
         "v0_check_kinds": list(raw.get("v0_check_kinds") or []),
-        "has_blind_review": bool(raw.get("has_blind_review")),
+        "has_blind_review": raw.get("has_blind_review") is True,
+        **(
+            {"review_requirement": raw["review_requirement"]}
+            if raw.get("review_requirement")
+            in ("isolated_reviewer", "different_model_family")
+            else {}
+        ),
         "per_action_approval_count": int(raw.get("per_action_approval_count") or 0),
         "domain_tags": list(raw.get("domain_tags") or []),
         "intake_modes": list(raw.get("intake_modes") or []),

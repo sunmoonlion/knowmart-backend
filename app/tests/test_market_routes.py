@@ -263,3 +263,77 @@ def test_runtime_file_paths_versions_and_notices_are_verbatim():
         ],
     }
     assert DeliveredSkill.model_validate(packet).model_dump(mode="json") == packet
+
+
+async def test_scoped_market_staff_queue_and_revocation(market, monkeypatch):
+    class Queue:
+        async def queue(self):
+            return {
+                k: [k]
+                for k in (
+                    "publishers",
+                    "licenses",
+                    "approved_publishers",
+                    "knowledge",
+                    "experts",
+                    "formal_listings",
+                )
+            }
+
+    jobs = ["knowmart.qualification"]
+
+    async def refresh(browser, _):
+        return browser.model_copy(
+            update={
+                "principal": browser.principal.model_copy(
+                    update={"roles": tuple(jobs), "scopes": frozenset()}
+                )
+            }
+        )
+
+    monkeypatch.setattr(
+        auth_middleware,
+        "_settings",
+        auth_middleware._settings.model_copy(
+            update={"casdoor_organization": "sunmoon-staff"}
+        ),
+    )
+    monkeypatch.setattr(auth_middleware, "live_staff", refresh)
+    app.dependency_overrides[market_routes._admin] = Queue
+    async with client("operator", "sunmoonai_knowmart_admin_sid") as c:
+        url = "/api/admin/v1/knowmart/market/queue"
+        reply = await c.get(url)
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["licenses"] and not reply.json()["formal_listings"]
+        jobs[:] = ["knowmart.product"]
+        data = (await c.get(url)).json()
+        assert (
+            data["formal_listings"]
+            and not data["publishers"]
+            and not data["approved_publishers"]
+        )
+        jobs[:] = ["knowbench.integration"]
+        assert (await c.get(url)).status_code == 403
+        jobs.clear()
+        assert (await c.get(url)).status_code == 403
+
+
+def test_public_review_duty_never_discloses_private_assignment():
+    from app.application.services.market import formal_contract_view
+
+    for value in ("isolated_reviewer", "different_model_family", "private"):
+        public = formal_contract_view(
+            {
+                "review_requirement": value,
+                "human_role": "operator",
+                "ai_role": "reviewer",
+                "agent_dispatch": {"model_connection": "secret"},
+            },
+            method_kind="expert",
+            title="test",
+            purpose="test",
+        )
+        assert public.get("review_requirement") == (
+            None if value == "private" else value
+        )
+        assert not {"human_role", "ai_role", "agent_dispatch"}.intersection(public)

@@ -107,20 +107,31 @@ def test_redirect_paths_and_origins_are_exact() -> None:
 def test_web_return_to_allowlist_and_admin_root_policy_are_explicit() -> None:
     settings = production_settings()
     assert settings.browser_profile("admin").allowed_return_paths == ("/",)
-    assert settings.browser_profile("web").allowed_return_paths == (
-        "/zh-CN/dashboard",
-        "/en/dashboard",
-        "/zh-CN/login",
-        "/en/login",
-        "/zh-CN/knowbots",
-        "/en/knowbots",
-        "/zh-CN/knowledge",
-        "/en/knowledge",
-    )
+    web = settings.browser_profile("web")
+    assert web.default_return_to == "/zh-CN"
+    for locale in ("/zh-CN", "/en"):
+        for suffix in (
+            "",
+            "/knowledge/42",
+            "/knowbots/formal/42?from=knowbench",
+            "/shops/1",
+            "/shop",
+            "/publish/knowledge",
+            "/demands/1",
+            "/rules",
+        ):
+            assert any(
+                settings._path_is_allowed(locale + suffix, entry)
+                for entry in web.allowed_return_paths
+            )
+        assert not any(
+            settings._path_is_allowed(locale + "/private", entry)
+            for entry in web.allowed_return_paths
+        )
     with pytest.raises(ValueError, match="must match"):
         production_settings(
             web_auth_default_return_to="/private",
-            web_auth_allowed_return_paths="/zh-CN/dashboard",
+            web_auth_allowed_return_paths="/zh-CN",
         )
 
 

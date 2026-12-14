@@ -462,9 +462,18 @@ async def restore_shop(
 
 
 @admin_router.get("/queue")
-async def queue(admin: Admin) -> JSONResponse:
+async def queue(admin: Admin, operator: Operator) -> JSONResponse:
     """等审核的：发布主体、资质、知识条目、申请公开的专家（带标出的禁止类词）。"""
-    return ok(await admin.queue())
+    items = await admin.queue()
+    roles = set(operator.roles)
+    if not roles.intersection({"admin", "operator"}):
+        visible = set()
+        if "knowmart.qualification" in roles:
+            visible.update(("publishers", "approved_publishers", "licenses"))
+        if "knowmart.product" in roles:
+            visible.update(("knowledge", "experts", "formal_listings"))
+        items = {key: rows if key in visible else [] for key, rows in items.items()}
+    return ok(items)
 
 
 @admin_router.get("/documents/{document_id}")

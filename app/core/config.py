@@ -106,10 +106,18 @@ class Settings(BaseSettings):
     web_auth_scope_allowlist: str = ""
     web_frontend_base_url: str = "http://localhost:3000"
     web_frontend_allowed_origins: str | None = None
-    web_auth_default_return_to: str = "/zh-CN/dashboard"
+    web_auth_default_return_to: str = "/zh-CN"
     web_auth_allowed_return_paths: str = (
-        "/zh-CN/dashboard,/en/dashboard,/zh-CN/login,/en/login,"
-        "/zh-CN/knowbots,/en/knowbots,/zh-CN/knowledge,/en/knowledge"
+        "/zh-CN,/en,"
+        "/zh-CN/login,/en/login,"
+        "/zh-CN/knowbots,/en/knowbots,"
+        "/zh-CN/knowledge,/en/knowledge,"
+        "/zh-CN/shops,/en/shops,"
+        "/zh-CN/shop,/en/shop,"
+        "/zh-CN/demands,/en/demands,"
+        "/zh-CN/publish/expert,/en/publish/expert,"
+        "/zh-CN/publish/knowledge,/en/publish/knowledge,"
+        "/zh-CN/rules,/en/rules"
     )
     web_frontend_default_locale: str = "zh-CN"
 
@@ -286,6 +294,9 @@ class Settings(BaseSettings):
     @staticmethod
     def _path_is_allowed(value: str, allowed: str) -> bool:
         path = urlsplit(value).path
+        # Locale home entries must not authorize every path in that locale.
+        if allowed in {"/zh-CN", "/en"}:
+            return path == allowed
         if allowed == "/":
             return path.startswith("/")
         return path == allowed or path.startswith(f"{allowed.rstrip('/')}/")
