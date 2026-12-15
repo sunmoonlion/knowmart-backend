@@ -1,4 +1,4 @@
-"""Batch 2 verification: KnowMart co-listing, merged review, single-card trade & cascades."""
+"""Verify co-listing, merged review, single-card trades and cascades."""
 
 from __future__ import annotations
 
@@ -30,7 +30,10 @@ from tests.test_shop_db import CheckingVault, ShopWorld
 
 
 @pytest.fixture
-def world(db):  # noqa: F811
+async def world(db):  # noqa: F811
+    from tests.shop_accounts import register_customers
+
+    await register_customers(db)
     return ShopWorld(db, CheckingVault())
 
 
@@ -236,7 +239,7 @@ async def test_self_and_public_colisting_single_card_summon_trade_and_cascades(
         assert self_res["status"] == "listed"
         assert len(self_res["variants"]) == 2
 
-        # Owner's eligible pins include Q01 + both variants, while MyShop list stays 1 row!
+        # Three eligible pins share one shop row.
         all_pins = [
             FormalReference.model_validate(r) for r in (q01_ref, direct_ref, supply_ref)
         ]
@@ -360,7 +363,7 @@ async def test_self_and_public_colisting_single_card_summon_trade_and_cascades(
             in summoned["return_url"]
         )
 
-        # Buyer now holds 1 Trade on Q01 AND eligible_formal_refs grants Q01 + both variants!
+        # One trade grants the buyer all three references.
         trades = await svc.my_trades(BUYER, "buyer")
         assert len(trades) == 1
         assert trades[0]["kind"] == "formal_tool"
@@ -426,7 +429,7 @@ async def test_self_and_public_colisting_single_card_summon_trade_and_cascades(
             for c in children_after_sweep
         )
 
-        # Renew license, re-submit, approve, revoke license -> cascades qualification_revoked!
+        # Revoking a renewed license cascades qualification_revoked.
         doc = await svc.add_document(SELLER, "license", "application/pdf", PNG)
         lic2 = await svc.add_license(
             SELLER,
@@ -459,7 +462,7 @@ async def test_self_and_public_colisting_single_card_summon_trade_and_cascades(
             for c in children_after_revoke
         )
 
-        # Violation takedown (even when targeting child supply_listing_id!) takes down parent + children + revokes Trade!
+        # Child takedown covers the parent, siblings and trade.
         await admin.take_down(
             "formal_method",
             str(supply_listing_id),

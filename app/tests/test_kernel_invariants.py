@@ -69,6 +69,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261128_0024_duplicate_trade_identity.py",
         "20261128_0025_reconcile_revoked_purchases.py",
         "20261202_0026_formal_method_variant_listings.py",
+        "20261215_0027_shop_registration.py",
     ]
     contents = [path.read_text() for path in revisions]
     assert 'down_revision = "20261101_0014"' in contents[14]

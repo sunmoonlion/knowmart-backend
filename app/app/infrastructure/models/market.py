@@ -260,6 +260,7 @@ class Shop(TimestampMixin, Base):
     """
 
     __tablename__ = "shop"
+    registration_issuer: Mapped[str | None] = mapped_column(Text)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     owner_subject: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)

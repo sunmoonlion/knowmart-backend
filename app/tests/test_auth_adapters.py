@@ -170,17 +170,18 @@ async def test_user_directory_creates_once_then_refreshes_the_same_user(
     assert refreshed["roles"] == []
     assert refreshed["scopes"] == ["profile:read", "profile:write"]
 
-    other = await directory.upsert(
-        issuer="https://other.example.test",
-        subject="user-123",
-        username="third",
-        email=None,
-        display_name=None,
-        roles=[],
-        scopes=[],
-    )
-    # 换了 issuer 还是同一个人（账 175：换域名不再切出第二份）
-    assert other["id"] == created["id"]
+    from app.application.errors.exceptions import ForbiddenError
+
+    with pytest.raises(ForbiddenError):
+        await directory.upsert(
+            issuer="https://other.example.test",
+            subject="user-123",
+            username="third",
+            email=None,
+            display_name=None,
+            roles=[],
+            scopes=[],
+        )
     async with db() as session:
         rows = (
             await session.execute(
@@ -190,7 +191,9 @@ async def test_user_directory_creates_once_then_refreshes_the_same_user(
                 )
             )
         ).all()
-        assert [tuple(row) for row in rows] == [("https://other.example.test", "third")]
+        assert [tuple(row) for row in rows] == [
+            ("https://identity.example.test", "second")
+        ]
 
 
 @pytest.mark.asyncio

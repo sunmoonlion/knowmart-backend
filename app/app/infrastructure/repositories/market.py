@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.knowbots.catalog import CATEGORIES
 from app.domain.knowbots.manifest import SCHEMA_V3
-from app.infrastructure.models.auth import AuthUser
 from app.infrastructure.models.knowbots import (
     Knowbot,
     KnowbotVersion,
@@ -906,18 +905,6 @@ class SqlMarketRepository:
         return [_row(r) for r in rows]
 
     # ---------- 小店 ----------
-    async def nickname_of(self, subject: str) -> str | None:
-        row = (
-            await self.session.execute(
-                select(AuthUser.display_name, AuthUser.username)
-                .where(AuthUser.subject == subject)
-                .limit(1)
-            )
-        ).first()
-        if row is None:
-            return None
-        return row[0] or row[1]
-
     async def shop_of(self, subject: str) -> dict[str, Any] | None:
         row = (
             await self.session.execute(
@@ -931,10 +918,16 @@ class SqlMarketRepository:
         row = await self.session.get(Shop, key) if key else None
         return None if row is None else _row(row)
 
-    async def add_shop(self, subject: str, name: str) -> dict[str, Any]:
+    async def add_shop(self, subject: str, name: str, issuer: str) -> dict[str, Any]:
         await self.session.execute(
             pg_insert(Shop)
-            .values(id=uuid.uuid4(), owner_subject=subject, name=name, status="open")
+            .values(
+                id=uuid.uuid4(),
+                owner_subject=subject,
+                name=name,
+                status="open",
+                registration_issuer=issuer,
+            )
             .on_conflict_do_nothing(index_elements=[Shop.owner_subject])
         )
         found = await self.shop_of(subject)

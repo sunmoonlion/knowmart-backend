@@ -95,7 +95,10 @@ class ShopWorld(World):
 
 
 @pytest.fixture
-def world(db):  # noqa: F811
+async def world(db):  # noqa: F811
+    from tests.shop_accounts import register_customers
+
+    await register_customers(db)
     return ShopWorld(db, CheckingVault())
 
 
@@ -175,7 +178,7 @@ async def test_a_shop_is_named_after_the_nickname_and_renames_are_kept(
             (e["kind"], e["old_name"], e["new_name"]) for e in renamed["history"]
         ] == [("renamed", "张三", "张三的数据铺")]
         # 一个用户只有一家
-        again = await svc.ensure_shop(SELLER)
+        again = await svc.require_shop(SELLER)
         assert str(again["id"]) == renamed["shop"]["shop_id"]
 
     await world.run(work)
@@ -270,7 +273,7 @@ async def test_the_platform_shop_is_marked_by_its_publisher(world: ShopWorld) ->
                 contact_name="赵六",
             ),
         )
-        shop = await svc.ensure_shop(SELLER)
+        shop = await svc.require_shop(SELLER)
         assert (await svc.shop(BUYER, str(shop["id"])))["shop"]["platform"] is False
         await admin.decide_publisher(
             mine["publisher"]["publisher_id"], ReviewDecision(approve=True), OPS
@@ -278,7 +281,7 @@ async def test_the_platform_shop_is_marked_by_its_publisher(world: ShopWorld) ->
         page = await svc.shop(BUYER, str(shop["id"]))
         assert page["shop"]["platform"] is True
         assert page["shop"]["publisher"]["name"] == "日月数据科技有限公司"
-        other = await svc.ensure_shop(OTHER)
+        other = await svc.require_shop(OTHER)
         assert (await svc.shop(BUYER, str(other["id"])))["shop"]["platform"] is False
 
     await world.run(work)
@@ -299,7 +302,7 @@ async def test_a_shop_page_shows_only_what_others_may_see(
         await svc.create_listing(SELLER, knowledge(title="还在写的"), token)
         shown = await svc.create_demand(SELLER, demand(public_to_shop=True))
         await svc.create_demand(SELLER, demand(title="不公开的需求"))
-        shop = await svc.ensure_shop(SELLER)
+        shop = await svc.require_shop(SELLER)
         page = await svc.shop(BUYER, str(shop["id"]))
         assert page["shop"]["mine"] is False and page["shop"]["status"] == "open"
         assert [x["listing_id"] for x in page["knowledge"]] == [listing]
@@ -331,8 +334,8 @@ async def test_a_demand_shows_its_shop_only_to_those_who_respond(
         await svc.respond(
             SELLER, made["demand_id"], ResponseIn(proposal="我有 2024 年的")
         )
-        buyer_shop = await svc.ensure_shop(BUYER)
-        seller_shop = await svc.ensure_shop(SELLER)
+        buyer_shop = await svc.require_shop(BUYER)
+        seller_shop = await svc.require_shop(SELLER)
         seen = await svc.demand(SELLER, made["demand_id"])
         assert seen["shop"]["shop_id"] == str(buyer_shop["id"])
         mine = await svc.demand(BUYER, made["demand_id"])
@@ -363,7 +366,7 @@ async def test_a_suspended_shop_stops_new_public_dealings_and_keeps_old_trades(
         await svc.submit_listing(SELLER, draft["listing_id"])  # 在审
         # 运营单独下架一条
         await admin.take_down("knowledge", other_listing, "侵权", OPS)
-        shop = await svc.ensure_shop(SELLER)
+        shop = await svc.require_shop(SELLER)
         await admin.suspend_shop(str(shop["id"]), ShopDecision(note="屡次违规"), OPS)
         with pytest.raises(ConcurrencyConflictError):  # 已经停着
             await admin.suspend_shop(str(shop["id"]), ShopDecision(note="再停"), OPS)
@@ -405,7 +408,7 @@ async def test_a_suspended_shop_stops_new_public_dealings_and_keeps_old_trades(
         # 交付回执须反映当前停店门禁，不能仅因条目曾公开就报可公开；不撤历史审核。
         assert await svc.ask_public_on_delivery(SELLER, bot) == "shop_suspended"
         assert (await svc.repo.get_knowbot(bot))["listing_status"] == "public"
-        page = await svc.shop(BUYER, str((await svc.ensure_shop(SELLER))["id"]))
+        page = await svc.shop(BUYER, str((await svc.require_shop(SELLER))["id"]))
         assert page["shop"]["status"] == "suspended" and page["knowledge"] == []
         mine = await svc.my_shop(SELLER)
         assert mine["shop"]["status_note"] == "屡次违规"
@@ -431,7 +434,7 @@ async def test_a_suspended_shop_stops_new_public_dealings_and_keeps_old_trades(
         assert own.version.version == "1"
 
     async def restored(svc: MarketService, admin: MarketAdmin) -> None:
-        shop = await svc.ensure_shop(SELLER)
+        shop = await svc.require_shop(SELLER)
         await admin.restore_shop(str(shop["id"]), ShopDecision(note="整改完"), OPS)
         found = await svc.knowledge_market(q=None, category=None, page=1)
         # 恢复不动被单独下架的那一条
@@ -439,7 +442,9 @@ async def test_a_suspended_shop_stops_new_public_dealings_and_keeps_old_trades(
         [trade] = await svc.my_trades(BUYER, "buyer")
         assert trade["listing_state"] == "on"
         assert trade["shop"]["shop_id"] == str(shop["id"])
-        [row] = await admin.shops(q=None, status=None, page=1)
+        rows = await admin.shops(q=None, status=None, page=1)
+        assert {item["owner_subject"] for item in rows} == {SELLER, BUYER, OTHER}
+        [row] = [item for item in rows if item["owner_subject"] == SELLER]
         assert [e["kind"] for e in row["history"]] == ["restored", "suspended"]
         assert row["owner_subject"] == SELLER
 
@@ -458,7 +463,7 @@ async def test_a_suspended_shop_cannot_answer_or_be_answered(world: ShopWorld) -
     async def work(svc: MarketService, admin: MarketAdmin) -> None:
         theirs = await svc.create_demand(BUYER, demand())
         mine = await svc.create_demand(SELLER, demand())
-        shop = await svc.ensure_shop(SELLER)
+        shop = await svc.require_shop(SELLER)
         await admin.suspend_shop(str(shop["id"]), ShopDecision(note="违规"), OPS)
         with pytest.raises(ConcurrencyConflictError) as refused:
             await svc.respond(SELLER, theirs["demand_id"], ResponseIn(proposal="x"))
@@ -555,7 +560,7 @@ async def test_review_fixes_and_m2_violation_takedown(world: ShopWorld, db) -> N
     bot = await public_expert(world, db)
 
     async def check_expert_blocked(svc: MarketService, admin: MarketAdmin) -> None:
-        shop = await svc.ensure_shop(SELLER)
+        shop = await svc.require_shop(SELLER)
         await admin.suspend_shop(str(shop["id"]), ShopDecision(note="停店"), OPS)
         # 本人看得到
         own_market = await svc.expert_market(str(bot), viewer=SELLER)
@@ -579,7 +584,7 @@ async def test_review_fixes_and_m2_violation_takedown(world: ShopWorld, db) -> N
 
     # 2. 并发 record_summon 幂等，唯一索引防多记
     async def check_summon(svc: MarketService, admin: MarketAdmin) -> None:
-        shop = await svc.ensure_shop(SELLER)
+        shop = await svc.require_shop(SELLER)
         await admin.restore_shop(str(shop["id"]), ShopDecision(note="恢复"), OPS)
         t1 = await svc.record_summon(buyer=BUYER, knowbot_id=str(bot), version="1")
         assert t1 is not None
@@ -827,3 +832,68 @@ async def test_purchase_without_original_identity_is_not_confirmed_revoked(world
         assert world.vault.holdings
 
     await world.run(work)
+
+
+async def test_reads_do_not_register_and_replay_preserves_the_owner(db):  # noqa: F811
+    from app.infrastructure.repositories.registration import register_shop
+    from tests.shop_accounts import registration
+
+    world = ShopWorld(db, CheckingVault())
+    async with db() as session:
+        with pytest.raises(ConcurrencyConflictError) as waiting:
+            await world.svc(session).my_shop(SELLER)
+        assert waiting.value.code == "shop_pending"
+        assert await session.scalar(text("SELECT count(*) FROM shop")) == 0
+
+    event = registration(SELLER, "甲")
+
+    async def deliver_event(receipt):
+        async with db() as s:
+            return await register_shop(s, receipt)
+
+    one, two = await asyncio.gather(deliver_event(event), deliver_event(event))
+    assert one == two
+    async with db() as session:
+        await world.svc(session).rename_shop(SELLER, ShopIn(name="新店名"))
+    assert await deliver_event(event) == one
+    for changed in (event.model_copy(update={"subject": OTHER}), registration(SELLER)):
+        with pytest.raises(ConcurrencyConflictError):
+            await deliver_event(changed)
+    async with db() as session:
+        assert (
+            await session.execute(text("SELECT name FROM shop"))
+        ).scalars().all() == ["新店名"]
+        assert await session.scalar(text("SELECT count(*) FROM shop_registration")) == 1
+
+
+async def test_receipts_cannot_claim_unverified_or_reopen_old_shop(db):  # noqa: F811
+    from app.infrastructure.repositories.registration import register_shop
+    from tests.shop_accounts import registration
+
+    original = registration(SELLER, "同名")
+    other = registration(OTHER, "同名")
+    async with db() as session:
+        shop_id = await register_shop(session, original)
+        assert await register_shop(session, other) != shop_id
+        await session.execute(
+            text("UPDATE shop SET status='suspended',name='原店' WHERE id=:id"),
+            {"id": shop_id},
+        )
+        await session.commit()
+        assert await register_shop(session, original) == shop_id
+        assert (
+            await session.execute(
+                text("SELECT name,status FROM shop WHERE id=:id"), {"id": shop_id}
+            )
+        ).one() == ("原店", "suspended")
+        await session.execute(
+            text("""
+            INSERT INTO shop(id,owner_subject,name,status)
+            VALUES(gen_random_uuid(),:subject,'待核店','open')
+        """),
+            {"subject": BUYER},
+        )
+        await session.commit()
+        with pytest.raises(ConcurrencyConflictError):
+            await register_shop(session, registration(BUYER))
+        assert await session.scalar(text("SELECT count(*) FROM shop_registration")) == 2

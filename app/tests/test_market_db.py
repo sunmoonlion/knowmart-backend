@@ -145,7 +145,10 @@ class World:
 
 
 @pytest.fixture
-def world(db):  # noqa: F811
+async def world(db):  # noqa: F811
+    from tests.shop_accounts import register_customers
+
+    await register_customers(db)
     return World(db, Vault())
 
 

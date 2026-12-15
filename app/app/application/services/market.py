@@ -73,7 +73,6 @@ from app.domain.market import (
     RevokeIn,
     ShopDecision,
     ShopIn,
-    default_shop_name,
     demand_open,
     flagged,
     hash_id,
@@ -336,18 +335,16 @@ class MarketService:
         self.now = now
 
     # ================= 小店 =================
-    async def ensure_shop(self, subject: str) -> Row:
-        """一个用户一家小店：第一次用到时开，店名取昵称。"""
+    async def require_shop(self, subject: str) -> Row:
+        """注册回执尚未到达时，查询和经营操作都不能代替注册。"""
         found = await self.repo.shop_of(subject)
         if found is None:
-            name = default_shop_name(await self.repo.nickname_of(subject))
-            async with self.repo.transaction():
-                found = await self.repo.add_shop(subject, name)
+            raise _conflict("Shop registration pending", "shop_pending")
         return found
 
     async def _open_shop(self, subject: str) -> Row:
         """发布、交审、申请公开、发需求、响应前：自己的小店不能是停着的。"""
-        shop = await self.ensure_shop(subject)
+        shop = await self.require_shop(subject)
         if shop_closed(shop):
             raise _conflict("Your shop is suspended", "shop_suspended")
         return shop
@@ -520,7 +517,7 @@ class MarketService:
     async def my_shop(self, subject: str) -> Row:
         """我的小店（自己管）：店名、处置状态与说明、在不在首页列表上、店主资料、留痕。
         供给、需求、响应、交易记录各有自己的接口。"""
-        shop = await self.ensure_shop(subject)
+        shop = await self.require_shop(subject)
         today = self.now().date()
         supply = await self.repo.shop_supply(
             public_market=self.public_market, today=today, owner=subject
@@ -546,7 +543,7 @@ class MarketService:
             raise BadRequestError(
                 "The shop name holds a forbidden word", code="shop_name_forbidden"
             )
-        shop = await self.ensure_shop(subject)
+        shop = await self.require_shop(subject)
         if body.name != shop["name"]:
             async with self.repo.transaction():
                 await self.repo.update_shop(shop["id"], name=body.name)
@@ -620,7 +617,7 @@ class MarketService:
                 "contact_name": body.contact_name,
             }
         before = await self.repo.publisher_of(subject)
-        await self.ensure_shop(subject)
+        await self.require_shop(subject)
         async with self.repo.transaction():
             saved = await self.repo.save_publisher(subject, fields)
             # 一店一主体，主体可改、要重审、留变更历史（第 7 之二小节）
@@ -1882,7 +1879,7 @@ class MarketService:
             raise _missing("knowbot")
         if bot["listing_status"] == "taken_down":
             return "taken_down"
-        if shop_closed(await self.ensure_shop(subject)):
+        if shop_closed(await self.require_shop(subject)):
             return "shop_suspended"
         try:
             check_category(bot["category"])
@@ -2085,7 +2082,7 @@ class MarketService:
     ) -> Row:
         check_category(body.category)
         items = await self._items(subject, body, user_token)
-        await self.ensure_shop(subject)
+        await self.require_shop(subject)
         async with self.repo.transaction():
             found = await self.repo.add_listing(
                 {
@@ -3375,6 +3372,8 @@ class MarketAdmin:
             )
 
     async def _finish_revocations(self, trades):
+        if self.vault is None:
+            return  # Keep pending receipts for a configured retry worker.
         for trade in trades:
             if trade.get("failure") != "violation_revoke_pending":
                 continue
@@ -3446,6 +3445,8 @@ class MarketAdmin:
                 trades = await self.repo.trades_for_listing(str(found["id"]))
                 for t in trades:
                     trade = await self.repo.get_trade(t["id"], for_update=True)
+                    if trade is None:
+                        raise _missing("trade")
                     if trade["failure"] != "violation_taken_down":
                         await self.repo.update_trade(
                             t["id"],
