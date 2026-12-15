@@ -110,6 +110,7 @@ class Settings(BaseSettings):
     web_frontend_allowed_origins: str | None = None
     web_auth_default_return_to: str = "/zh-CN"
     web_auth_allowed_return_paths: str = (
+        "/zh-CN/resume,/en/resume,"
         "/zh-CN,/en,"
         "/zh-CN/login,/en/login,"
         "/zh-CN/knowbots,/en/knowbots,"

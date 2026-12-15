@@ -113,6 +113,7 @@ def test_web_return_to_allowlist_and_admin_root_policy_are_explicit() -> None:
         for suffix in (
             "",
             "/knowledge/42",
+            "/resume?ref=123",
             "/knowbots/formal/42?from=knowbench",
             "/shops/1",
             "/shop",

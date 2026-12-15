@@ -18,6 +18,7 @@ from app.interfaces.http.web.auth import router as web_auth_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
 from app.interfaces.http.web.interactions import router as web_interactions_router
 from app.interfaces.http.web.platform_preferences import router as preferences_router
+from app.interfaces.http.web.visits import router as visits_router
 
 router = APIRouter()
 router.include_router(admin_auth_router)
@@ -34,3 +35,4 @@ router.include_router(market_web_router)
 router.include_router(market_admin_router)
 router.include_router(registration_router)
 router.include_router(preferences_router)
+router.include_router(visits_router)
