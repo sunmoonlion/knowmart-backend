@@ -266,3 +266,36 @@ async def test_receipt_failure_rolls_back_decision(db, people, monkeypatch):
     async with db() as s:
         assert await s.scalar(text("SELECT review_status FROM publisher")) == "pending"
         assert await s.scalar(text("SELECT count(*) FROM qualification_action")) == 1
+
+
+async def test_original_registration_lookup_and_disputed_replay(db, people):
+    from app.infrastructure.repositories.registration import (
+        inspect_registration,
+        register_shop,
+    )
+    from tests.shop_accounts import registration
+
+    wrong = people[0]
+    handler = wrong.model_copy(update={"roles": ("knowmart.governance",)})
+    event = registration("customer")
+    async with db() as s:
+        with pytest.raises(ForbiddenError):
+            await inspect_registration(s, wrong, event.event_id)
+        missing = await inspect_registration(s, handler, event.event_id)
+        assert missing["outcome"] == "missing"
+        assert set(missing) == {"check_id", "checked_at", "outcome"}
+        assert not await s.scalar(text("SELECT count(*) FROM shop"))
+        original = await register_shop(s, event)
+        assert (await inspect_registration(s, handler, event.event_id))[
+            "outcome"
+        ] == "verified"
+        mismatch = event.model_copy(update={"nickname": "other"})
+        for _ in range(2):
+            with pytest.raises(AppException):
+                await register_shop(s, mismatch)
+        check = await inspect_registration(s, handler, event.event_id)
+        assert check["outcome"] == "conflict"
+        assert await register_shop(s, event) == original
+        assert await s.scalar(text("SELECT count(*) FROM shop")) == 1
+        assert await s.scalar(text("SELECT count(*) FROM registration_dispute")) == 1
+        assert await s.scalar(text("SELECT count(*) FROM registration_lookup")) == 3

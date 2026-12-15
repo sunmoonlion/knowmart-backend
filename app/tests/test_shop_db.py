@@ -847,6 +847,9 @@ async def test_reads_do_not_register_and_replay_preserves_the_owner(db):  # noqa
         with pytest.raises(ConcurrencyConflictError) as waiting:
             await world.svc(session).my_shop(SELLER)
         assert waiting.value.code == "shop_pending"
+        assert await world.svc(session).shop_position(
+            SELLER, "https://identity.example.test"
+        ) == {"status": "preparing", "shop_id": None}
         assert await session.scalar(text("SELECT count(*) FROM shop")) == 0
 
     event = registration(SELLER, "甲")
@@ -858,6 +861,12 @@ async def test_reads_do_not_register_and_replay_preserves_the_owner(db):  # noqa
     one, two = await asyncio.gather(deliver_event(event), deliver_event(event))
     assert one == two
     async with db() as session:
+        assert await world.svc(session).shop_position(SELLER, event.issuer) == {
+            "status": "ready",
+            "shop_id": str(one),
+        }
+        with pytest.raises(ConcurrencyConflictError):
+            await world.svc(session).shop_position(SELLER, "https://other.example.test")
         await world.svc(session).rename_shop(SELLER, ShopIn(name="新店名"))
     assert await deliver_event(event) == one
     for changed in (event.model_copy(update={"subject": OTHER}), registration(SELLER)):

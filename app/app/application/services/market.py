@@ -335,6 +335,14 @@ class MarketService:
         self.now = now
 
     # ================= 小店 =================
+    async def shop_position(self, subject: str, issuer: str) -> Row:
+        found = await self.repo.shop_of(subject)
+        if found is None:
+            return {"status": "preparing", "shop_id": None}
+        if found.get("registration_issuer") != issuer:
+            raise _conflict("Check the original registration", "shop_binding_conflict")
+        return {"status": "ready", "shop_id": str(found["id"])}
+
     async def require_shop(self, subject: str) -> Row:
         """注册回执尚未到达时，查询和经营操作都不能代替注册。"""
         found = await self.repo.shop_of(subject)

@@ -122,6 +122,11 @@ async def shop(principal: User, svc: Service, shop_id: Id) -> JSONResponse:
     return ok(await svc.shop(principal.subject, shop_id))
 
 
+@web_router.get("/shop/position")
+async def my_shop_position(principal: User, svc: Service) -> JSONResponse:
+    return ok(await svc.shop_position(principal.subject, principal.issuer))
+
+
 @web_router.get("/shop")
 async def my_shop(principal: User, svc: Service) -> JSONResponse:
     """我的小店：店名、处置状态、在不在首页列表上、店主资料、留痕。"""

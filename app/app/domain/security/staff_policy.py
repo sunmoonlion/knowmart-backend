@@ -21,6 +21,9 @@ ACTIONS = {
     "admin_shops": [
         "knowmart.governance"
     ],
+    "verify_shop_registration": [
+        "knowmart.governance"
+    ],
     "suspend_shop": [
         "knowmart.governance"
     ],
@@ -148,4 +151,4 @@ PAGES = {
         "knowmart.trade"
     ]
 }
-VERSION = "27e7eb6ddbe47bb4e8e9eb8435e8b45c87768395f5f92cff9c44edfae91174c3"
+VERSION = "39337d8c0bccdb2fee50c1e9dc3e180052c06c257d1cacdcdca0f20659a63776"
