@@ -35,7 +35,6 @@ from app.domain.market import (
     ResponseIn,
     ReviewDecision,
     ReviewIn,
-    RevokeIn,
     RulesIn,
     ShopDecision,
     ShopIn,
@@ -462,62 +461,16 @@ async def restore_shop(
 
 
 @admin_router.get("/queue")
-async def queue(admin: Admin, operator: Operator) -> JSONResponse:
-    """等审核的：发布主体、资质、知识条目、申请公开的专家（带标出的禁止类词）。"""
+async def queue(admin: Admin) -> JSONResponse:
+    """Listing review never fetches the seller's qualification materials."""
     items = await admin.queue()
-    roles = set(operator.roles)
-    visible = set()
-    if "knowmart.qualification" in roles:
-        visible.update(("publishers", "approved_publishers", "licenses"))
-    if "knowmart.product" in roles:
-        visible.update(("knowledge", "experts", "formal_listings"))
-    items = {key: rows if key in visible else [] for key, rows in items.items()}
-    return ok(items)
-
-
-@admin_router.get("/documents/{document_id}")
-async def document(admin: Admin, document_id: Id) -> Response:
-    """证件照片原件：只给运营看，不缓存。"""
-    found = await admin.document(document_id)
-    return Response(
-        content=found["content"],
-        media_type=found["media_type"],
-        headers={**NO_STORE, "Content-Disposition": "inline"},
+    return ok(
+        {
+            key: rows
+            for key, rows in items.items()
+            if key in ("knowledge", "experts", "formal_listings")
+        }
     )
-
-
-@admin_router.post("/publishers/{publisher_id}/decision", status_code=204)
-async def decide_publisher(
-    admin: Admin, operator: Operator, body: ReviewDecision, publisher_id: Id
-) -> Response:
-    await admin.decide_publisher(publisher_id, body, operator.subject)
-    return Response(status_code=204, headers=NO_STORE)
-
-
-@admin_router.post("/licenses/{license_id}/decision", status_code=204)
-async def decide_license(
-    admin: Admin, operator: Operator, body: ReviewDecision, license_id: Id
-) -> Response:
-    await admin.decide_license(license_id, body, operator.subject)
-    return Response(status_code=204, headers=NO_STORE)
-
-
-@admin_router.post("/publishers/{publisher_id}/revocation", status_code=204)
-async def revoke_publisher(
-    admin: Admin, operator: Operator, body: RevokeIn, publisher_id: Id
-) -> Response:
-    """撤销审过的发布主体（Fable 评审 P2-8）。"""
-    await admin.revoke_publisher(publisher_id, body, operator.subject)
-    return Response(status_code=204, headers=NO_STORE)
-
-
-@admin_router.post("/licenses/{license_id}/revocation", status_code=204)
-async def revoke_license(
-    admin: Admin, operator: Operator, body: RevokeIn, license_id: Id
-) -> Response:
-    """撤销审过的证照（Fable 评审 P2-8）。"""
-    await admin.revoke_license(license_id, body, operator.subject)
-    return Response(status_code=204, headers=NO_STORE)
 
 
 @admin_router.post("/knowledge/{listing_id}/decision", status_code=204)
@@ -576,12 +529,6 @@ async def publish_rules(
 @admin_router.get("/trades")
 async def trades(admin: Admin, page: Page = 1) -> JSONResponse:
     return ok(await admin.trades(page))
-
-
-@admin_router.post("/sweep")
-async def sweep(admin: Admin) -> JSONResponse:
-    """手动跑一次资质到期与照片清理、核一遍条目里的资料（定时任务也跑）。"""
-    return ok({**await admin.sweep(), "offers": await admin.check_offers()})
 
 
 @web_router.get("/formal-methods/listings")

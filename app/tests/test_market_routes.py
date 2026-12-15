@@ -55,21 +55,34 @@ class FakeAdmin:
     async def queue(self) -> dict[str, Any]:
         return {"publishers": [], "licenses": [], "knowledge": [], "experts": []}
 
-    async def sweep(self) -> dict[str, Any]:
-        return {"reminded": 0, "expired": 0, "purged": 0}
+    async def trades(self, page: int):
+        return {"page": page, "items": []}
 
-    async def check_offers(self) -> dict[str, Any]:
-        return {"checked": 1, "delisted": 0, "skipped": None}
+    async def reports(self, status: str):
+        return {"status": status, "items": []}
 
 
 @pytest.fixture
 def market(monkeypatch: pytest.MonkeyPatch):
-    directory(monkeypatch, "market", "qualification", "product")
+    directory(
+        monkeypatch,
+        "market",
+        "qualification",
+        "product",
+        "trade",
+        "governance",
+        "finance",
+        "review",
+    )
     fake = FakeMarket()
     fake_auth = FakeAuthService(
         {
             "member": session("web", "profile:read"),
             "operator": staff_login(session("admin"), "market"),
+            "investigator": staff_login(session("admin"), "governance"),
+            "trade": staff_login(session("admin"), "trade"),
+            "finance": staff_login(session("admin"), "finance"),
+            "independent": staff_login(session("admin"), "review"),
             "reviewer": staff_login(
                 session("admin"), "product", subject="staff-product"
             ),
@@ -182,14 +195,30 @@ async def test_shop_endpoints(market) -> None:
         assert market.calls[-1] == ("rename_shop", "user-123", "甲店")
 
 
-async def test_the_manual_sweep_also_checks_offers(market) -> None:
+async def test_the_old_manual_sweep_is_gone(market) -> None:
     async with client("operator", "sunmoonai_knowmart_admin_sid") as c:
         swept = await c.post(
             "/api/admin/v1/knowmart/market/sweep",
             headers={"Origin": "http://localhost:5173", "X-CSRF-Token": CSRF},
         )
-        assert swept.status_code == 200, swept.text
-        assert swept.json()["offers"]["checked"] == 1
+        assert swept.status_code == 404, swept.text
+
+
+@pytest.mark.parametrize(
+    "account,allowed",
+    [
+        ("operator", None),
+        ("trade", "trades"),
+        ("finance", None),
+        ("investigator", "reports"),
+        ("independent", None),
+    ],
+)
+async def test_admin_reads_follow_business_assignment(market, account, allowed):
+    async with client(account, "sunmoonai_knowmart_admin_sid") as c:
+        for page in ("trades", "reports"):
+            answer = await c.get("/api/admin/v1/knowmart/market/" + page)
+            assert answer.status_code == (200 if allowed == page else 403), answer.text
 
 
 @pytest.mark.parametrize("violation", [None, True])
@@ -207,6 +236,13 @@ async def test_takedown_default_and_explicit_violation_reach_existing_admin_serv
     if violation is not None:
         body["violation"] = violation
     async with client("operator", "sunmoonai_knowmart_admin_sid") as c:
+        denied = await c.post(
+            "/api/admin/v1/knowmart/market/takedown",
+            json=body,
+            headers={"Origin": "http://localhost:5173", "X-CSRF-Token": CSRF},
+        )
+        assert denied.status_code == 403 and not calls
+    async with client("investigator", "sunmoonai_knowmart_admin_sid") as c:
         response = await c.post(
             "/api/admin/v1/knowmart/market/takedown",
             json=body,
@@ -300,15 +336,14 @@ async def test_scoped_market_staff_queue_and_revocation(market, monkeypatch):
     async with client("staff", "sunmoonai_knowmart_admin_sid") as c:
         url = "/api/admin/v1/knowmart/market/queue"
         reply = await c.get(url)
-        assert reply.status_code == 200, reply.text
-        assert reply.json()["licenses"] and not reply.json()["formal_listings"]
+        assert reply.status_code == 403
+        assert (
+            await c.get("/api/admin/v1/knowmart/market/documents/old")
+        ).status_code == 404
         c.cookies.set("sunmoonai_knowmart_admin_sid", "reviewer")
         data = (await c.get(url)).json()
-        assert (
-            data["formal_listings"]
-            and not data["publishers"]
-            and not data["approved_publishers"]
-        )
+        assert data["formal_listings"]
+        assert {"publishers", "licenses", "approved_publishers"}.isdisjoint(data)
 
         async def clear(sid, session, role):
             assert role is None

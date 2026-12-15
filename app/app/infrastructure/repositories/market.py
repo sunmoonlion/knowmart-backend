@@ -731,26 +731,6 @@ class SqlMarketRepository:
             update(Publisher).where(Publisher.id == key).values(**fields)
         )
 
-    async def approved_publishers(self) -> list[dict[str, Any]]:
-        rows = (
-            await self.session.execute(
-                select(Publisher)
-                .where(Publisher.review_status == "approved")
-                .order_by(Publisher.reviewed_at.desc())
-            )
-        ).scalars()
-        return [_row(r, skip=("id_number_hash",)) for r in rows]
-
-    async def pending_publishers(self) -> list[dict[str, Any]]:
-        rows = (
-            await self.session.execute(
-                select(Publisher)
-                .where(Publisher.review_status == "pending")
-                .order_by(Publisher.updated_at)
-            )
-        ).scalars()
-        return [_row(r, skip=("id_number_hash",)) for r in rows]
-
     async def add_document(self, fields: dict[str, Any]) -> dict[str, Any]:
         row = PublisherDocument(id=uuid.uuid4(), **fields)
         self.session.add(row)
@@ -825,16 +805,6 @@ class SqlMarketRepository:
             .where(PublisherLicense.id == _id(license_id))
             .values(**fields)
         )
-
-    async def pending_licenses(self) -> list[dict[str, Any]]:
-        rows = (
-            await self.session.execute(
-                select(PublisherLicense)
-                .where(PublisherLicense.review_status == "pending")
-                .order_by(PublisherLicense.created_at)
-            )
-        ).scalars()
-        return [_row(r) for r in rows]
 
     async def has_valid_license(
         self, publisher_id: uuid.UUID, category: str, today: date

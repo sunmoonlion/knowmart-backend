@@ -2910,12 +2910,10 @@ class MarketAdmin:
         *,
         vault: KnowledgeVault | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
-        platform_credit_code: str = "",
     ) -> None:
         self.repo = repo
         self.vault = vault
         self.now = now
-        self.platform_credit_code = platform_credit_code
 
     # ------ 小店的处置（SDD 0018 第十一节第 7 之二小节；数据拓扑第十一节） ------
     async def shops(self, *, q: str | None, status: str | None, page: int) -> list[Row]:
@@ -3055,33 +3053,7 @@ class MarketAdmin:
         ]
 
     async def queue(self) -> Row:
-        today = self.now().date()
-        publishers = []
-        for p in await self.repo.pending_publishers():
-            matches_platform = bool(
-                self.platform_credit_code
-                and str(p.get("credit_code") or "").strip().upper()
-                == self.platform_credit_code.strip().upper()
-            )
-            publishers.append(
-                {
-                    **publisher_view(p, own=True),
-                    "matches_platform_credit_code": matches_platform,
-                    "documents": [
-                        document_view(d)
-                        for d in await self.repo.documents_of(str(p["id"]))
-                    ],
-                    # 主体改过的，重审时看得到改之前叫什么（第 7 之二小节）
-                    "history": [
-                        {
-                            "kind": c["kind"],
-                            "name": c["name"],
-                            "at": _iso(c["created_at"]),
-                        }
-                        for c in await self.repo.publisher_changes(str(p["id"]))
-                    ],
-                }
-            )
+        """This queue is only for product review. Applicant records need a case."""
         experts = []
         for bot in await self.repo.pending_experts():
             experts.append(
@@ -3089,19 +3061,6 @@ class MarketAdmin:
                     **expert_listing_view(bot),
                     "category": category_view(bot["category"]),
                     "flagged": flagged(bot["name"], bot["tagline"]),
-                }
-            )
-        # 审过的：能撤销（Fable 评审 P2-8）
-        approved = []
-        for p in await self.repo.approved_publishers():
-            approved.append(
-                {
-                    **publisher_view(p, own=True),
-                    "licenses": [
-                        license_view(lic, today=today)
-                        for lic in await self.repo.licenses_of(str(p["id"]))
-                        if lic["review_status"] == "approved"
-                    ],
                 }
             )
         formal_queue: list[Row] = []
@@ -3159,12 +3118,6 @@ class MarketAdmin:
                 }
             )
         return {
-            "publishers": publishers,
-            "approved_publishers": approved,
-            "licenses": [
-                license_view(lic, today=today)
-                for lic in await self.repo.pending_licenses()
-            ],
             "knowledge": [
                 {
                     **listing_view(item, viewer=None, admin=True),

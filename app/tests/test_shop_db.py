@@ -202,8 +202,11 @@ async def test_a_publisher_change_is_kept_and_trades_name_the_publisher_then(
                 id_number="11010519491231002X",
             ),
         )
-        [queued] = (await admin.queue())["publishers"]
-        assert [h["name"] for h in queued["history"]] == ["张三工作室", "张三数据"]
+        assert "publishers" not in await admin.queue()
+        current = await svc.my_publisher(SELLER)
+        assert current["publisher"]["review_status"] == "pending"
+        history = await svc.repo.publisher_changes(current["publisher"]["publisher_id"])
+        assert [h["name"] for h in history] == ["张三工作室", "张三数据"]
         [trade] = await svc.my_trades(BUYER, "buyer")
         assert trade["seller_publisher"] == {"name": "张三工作室", "kind": "individual"}
 
@@ -786,6 +789,7 @@ async def test_report_decision_and_target_roll_back_together(world):
         repo = world.admin(session).repo
         assert (await repo.get_demand(target))["status"] == "open"
         assert (await repo.get_report(case["report_id"]))["status"] == "open"
+
 
 async def test_knowledge_revocations_resume_after_vault_outage(world, monkeypatch):
     from app.application.errors.exceptions import ServiceUnavailableError

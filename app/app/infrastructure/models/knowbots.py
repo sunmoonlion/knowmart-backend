@@ -113,7 +113,7 @@ class Publisher(TimestampMixin, Base):
             "kind IN ('individual', 'organization')", name="ck_publisher_kind"
         ),
         CheckConstraint(
-            "review_status IN ('pending', 'approved', 'rejected')",
+            "review_status IN ('pending', 'approved', 'rejected', 'revoked')",
             name="ck_publisher_review_status",
         ),
     )
@@ -151,7 +151,7 @@ class PublisherLicense(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "review_status IN ('pending', 'approved', 'rejected')",
+            "review_status IN ('pending', 'approved', 'rejected', 'revoked')",
             name="ck_publisher_license_review_status",
         ),
         Index("ix_publisher_license_publisher_category", "publisher_id", "category"),

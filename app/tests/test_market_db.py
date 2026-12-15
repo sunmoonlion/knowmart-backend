@@ -206,11 +206,12 @@ async def test_a_publisher_is_reviewed_before_it_counts(world: World) -> None:
         with pytest.raises(BadRequestError):
             await svc.add_document(SELLER, "id_front", "image/gif", PNG)
         doc = await svc.add_document(SELLER, "id_front", "image/png", PNG)
-        queue = await admin.queue()
-        assert [x["publisher_id"] for x in queue["publishers"]] == [p["publisher_id"]]
-        assert (
-            queue["publishers"][0]["documents"][0]["document_id"] == doc["document_id"]
+        assert {"publishers", "licenses", "approved_publishers"}.isdisjoint(
+            await admin.queue()
         )
+        mine = await svc.my_publisher(SELLER)
+        assert mine["publisher"]["publisher_id"] == p["publisher_id"]
+        assert mine["documents"][0]["document_id"] == doc["document_id"]
         assert (await admin.document(doc["document_id"]))["content"] == PNG
         with pytest.raises(PydanticValidationError):  # 不通过要写理由
             ReviewDecision(approve=False)
@@ -1032,7 +1033,10 @@ async def test_an_approved_publisher_or_license_can_be_revoked(
         await admin.decide_listing(
             made["listing_id"], ReviewDecision(approve=True), OPS
         )
-        [shown] = (await admin.queue())["approved_publishers"]
+        shown = await svc.my_publisher(SELLER)
+        assert shown["publisher"]["review_status"] == "approved"
+        assert shown["licenses"][0]["review_status"] == "approved"
+        assert "approved_publishers" not in await admin.queue()
         assert [x["license_id"] for x in shown["licenses"]] == [lic["license_id"]]
         return lic["license_id"], made["listing_id"]
 
@@ -1059,7 +1063,7 @@ async def test_an_approved_publisher_or_license_can_be_revoked(
         with pytest.raises(BadRequestError) as refused:
             await svc.submit_listing(SELLER, listing_id)
         assert refused.value.code == "publisher_not_approved"
-        assert (await admin.queue())["approved_publishers"] == []
+        assert "approved_publishers" not in await admin.queue()
 
     await world.run(revoke_publisher)
 

@@ -71,6 +71,12 @@ async def get_admin_browser_session(
     roles = await live_staff(
         session, _settings, authority=admin_auth_service, session_id=session_id
     )
+    if session.principal.session_epoch:
+        from app.infrastructure.repositories.qualification_work import (
+            release_review_work,
+        )
+
+        await release_review_work(session.principal, roles)
     request.state.staff_roles = roles
     current = selected_staff(session, roles)
     if session.selected_job and not current.principal.roles:

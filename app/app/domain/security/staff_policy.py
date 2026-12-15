@@ -9,51 +9,50 @@ ROLES = {
     "knowmart.manager": "业务管理员",
     "knowmart.market": "市场运营",
     "knowmart.qualification": "资质审核",
-    "knowmart.product": "商品审核"
+    "knowmart.product": "商品审核",
+    "knowmart.trade": "交易经办",
+    "knowmart.governance": "市场治理",
+    "knowmart.review": "独立复查"
 }
 ACTIONS = {
     "enqueue_ping": [
         "knowmart.operations"
     ],
     "admin_shops": [
-        "knowmart.market"
+        "knowmart.governance"
     ],
     "suspend_shop": [
-        "knowmart.market"
+        "knowmart.governance"
     ],
     "restore_shop": [
-        "knowmart.market"
+        "knowmart.governance"
     ],
     "reports": [
-        "knowmart.market"
+        "knowmart.governance"
     ],
     "decide_report": [
-        "knowmart.market"
+        "knowmart.governance"
     ],
     "take_down": [
-        "knowmart.market"
+        "knowmart.governance"
     ],
-    "sweep": [
-        "knowmart.market"
+    "qualification_queue": [
+        "knowmart.qualification",
+        "knowmart.manager"
+    ],
+    "inspect_qualification": [
+        "knowmart.qualification",
+        "knowmart.manager"
+    ],
+    "handle_qualification": [
+        "knowmart.qualification",
+        "knowmart.manager"
+    ],
+    "qualification_document": [
+        "knowmart.qualification"
     ],
     "queue": [
-        "knowmart.qualification",
         "knowmart.product"
-    ],
-    "document": [
-        "knowmart.qualification"
-    ],
-    "decide_publisher": [
-        "knowmart.qualification"
-    ],
-    "decide_license": [
-        "knowmart.qualification"
-    ],
-    "revoke_publisher": [
-        "knowmart.qualification"
-    ],
-    "revoke_license": [
-        "knowmart.qualification"
     ],
     "decide_listing": [
         "knowmart.product"
@@ -77,7 +76,7 @@ ACTIONS = {
         "knowmart.manager"
     ],
     "trades": [
-        "knowmart.finance"
+        "knowmart.trade"
     ],
     "audit_records": [
         "knowmart.audit"
@@ -133,19 +132,20 @@ PAGES = {
         "knowmart.product"
     ],
     "market-qualifications": [
-        "knowmart.qualification"
+        "knowmart.qualification",
+        "knowmart.manager"
     ],
     "market-reports": [
-        "knowmart.market"
+        "knowmart.governance"
     ],
     "market-shops": [
-        "knowmart.market"
+        "knowmart.governance"
     ],
     "market-rules": [
         "knowmart.manager"
     ],
     "market-trades": [
-        "knowmart.finance"
+        "knowmart.trade"
     ]
 }
-VERSION = "352f914d7cb3bda7be7a8421f14787eafcee66573448af9913580fd94983b136"
+VERSION = "27e7eb6ddbe47bb4e8e9eb8435e8b45c87768395f5f92cff9c44edfae91174c3"
