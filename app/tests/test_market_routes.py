@@ -10,6 +10,7 @@ import pytest
 import app.interfaces.http.middleware.auth as auth_middleware
 from app.interfaces.endpoints import market_routes
 from app.main import app
+from tests.staff_fixtures import assign_case, directory, staff_login
 from tests.test_auth_routes_security import FakeAuthService, session
 from tests.test_knowbot_routes import CSRF, ORIGIN
 
@@ -63,11 +64,17 @@ class FakeAdmin:
 
 @pytest.fixture
 def market(monkeypatch: pytest.MonkeyPatch):
+    directory(monkeypatch, "market", "qualification", "product")
     fake = FakeMarket()
     fake_auth = FakeAuthService(
         {
             "member": session("web", "profile:read"),
-            "operator": session("admin", "knowmart:admin"),
+            "operator": staff_login(session("admin"), "market"),
+            "reviewer": staff_login(
+                session("admin"), "product", subject="staff-product"
+            ),
+            "staff": staff_login(session("admin"), "qualification"),
+            "unassigned": session("admin"),
         }
     )
     monkeypatch.setattr(auth_middleware, "web_auth_service", fake_auth)
@@ -209,7 +216,7 @@ async def test_takedown_default_and_explicit_violation_reach_existing_admin_serv
     assert len(calls) == 1 and calls[0][-1] is bool(violation)
 
 
-async def test_formal_acquisition_uses_only_web_subject_and_operator_can_review(market):
+async def test_formal_acquisition_and_independent_review(market, monkeypatch, tmp_path):
     from uuid import UUID
 
     listing = UUID("ac013a6a-a246-49e3-b422-042ba0a71152")
@@ -219,7 +226,7 @@ async def test_formal_acquisition_uses_only_web_subject_and_operator_can_review(
         return {"listing_id": str(listing), "status": "acquired"}
 
     async def review(subject, listing_id, decision):
-        assert subject == "user-123" and listing_id == listing and decision.approve
+        assert subject == "staff-product" and listing_id == listing and decision.approve
         return {"listing_id": str(listing), "status": "listed"}
 
     market.acquire_formal = acquire
@@ -230,7 +237,16 @@ async def test_formal_acquisition_uses_only_web_subject_and_operator_can_review(
         resp = await c.post(path, headers={"Origin": ORIGIN, "X-CSRF-Token": CSRF})
         assert resp.status_code == 200 and resp.json()["status"] == "acquired"
         assert (await c.post(admin, json={"approve": True})).status_code in (401, 403)
-    async with client("operator", "sunmoonai_knowmart_admin_sid") as c:
+    async with client("reviewer", "sunmoonai_knowmart_admin_sid") as c:
+        denied = await c.post(
+            admin,
+            json={"approve": True},
+            headers={"Origin": "http://localhost:5173", "X-CSRF-Token": CSRF},
+        )
+        assert denied.status_code == 403
+        assign_case(
+            monkeypatch, tmp_path, "review_formal", "staff-product", listing_id=listing
+        )
         resp = await c.post(
             admin,
             json={"approve": True},
@@ -280,41 +296,28 @@ async def test_scoped_market_staff_queue_and_revocation(market, monkeypatch):
                 )
             }
 
-    jobs = ["knowmart.qualification"]
-
-    async def refresh(browser, _):
-        return browser.model_copy(
-            update={
-                "principal": browser.principal.model_copy(
-                    update={"roles": tuple(jobs), "scopes": frozenset()}
-                )
-            }
-        )
-
-    monkeypatch.setattr(
-        auth_middleware,
-        "_settings",
-        auth_middleware._settings.model_copy(
-            update={"casdoor_organization": "sunmoon-staff"}
-        ),
-    )
-    monkeypatch.setattr(auth_middleware, "live_staff", refresh)
     app.dependency_overrides[market_routes._admin] = Queue
-    async with client("operator", "sunmoonai_knowmart_admin_sid") as c:
+    async with client("staff", "sunmoonai_knowmart_admin_sid") as c:
         url = "/api/admin/v1/knowmart/market/queue"
         reply = await c.get(url)
         assert reply.status_code == 200, reply.text
         assert reply.json()["licenses"] and not reply.json()["formal_listings"]
-        jobs[:] = ["knowmart.product"]
+        c.cookies.set("sunmoonai_knowmart_admin_sid", "reviewer")
         data = (await c.get(url)).json()
         assert (
             data["formal_listings"]
             and not data["publishers"]
             and not data["approved_publishers"]
         )
-        jobs[:] = ["knowbench.integration"]
+
+        async def clear(sid, session, role):
+            assert role is None
+            return session.model_copy(update={"selected_job": None})
+
+        monkeypatch.setattr(auth_middleware, "store_selection", clear)
+        directory(monkeypatch, "qualification")
         assert (await c.get(url)).status_code == 403
-        jobs.clear()
+        directory(monkeypatch)
         assert (await c.get(url)).status_code == 403
 
 
