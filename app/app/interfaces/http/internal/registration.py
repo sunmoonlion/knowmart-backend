@@ -11,10 +11,13 @@ from app.application.errors.exceptions import ForbiddenError
 from app.domain.security import Principal
 from app.infrastructure.repositories.registration import register_shop
 from app.infrastructure.storage.postgres import get_db_session
+from app.interfaces.http.internal.host_guard import internal_host_only
 from app.interfaces.http.middleware.auth import require_internal_scopes
 from core.config import get_settings
 
-router = APIRouter(prefix="/internal/v1/market")
+router = APIRouter(
+    dependencies=[Depends(internal_host_only)], prefix="/internal/v1/market"
+)
 sender = require_internal_scopes("knowmart:register-shop")
 
 
