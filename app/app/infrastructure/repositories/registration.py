@@ -22,15 +22,22 @@ async def register_shop(session: AsyncSession, event: Registration) -> UUID:
             {"s": event.subject},
         )
         previous = await session.scalar(
-            text("SELECT issuer FROM auth_user WHERE subject=:s"), {"s": event.subject}
+            text("""
+                SELECT EXISTS(SELECT 1 FROM auth_user WHERE subject=:s
+                  AND (NOT active OR surface IS DISTINCT FROM 'web'
+                       OR organization IS DISTINCT FROM :organization
+                       OR issuer IS DISTINCT FROM :issuer))
+            """),
+            {
+                "s": event.subject,
+                "organization": event.organization,
+                "issuer": event.issuer,
+            },
         )
         shop = await repo.add_shop(
             event.subject, default_shop_name(event.nickname), event.issuer
         )
-        if shop["registration_issuer"] != event.issuer or previous not in (
-            None,
-            event.issuer,
-        ):
+        if shop["registration_issuer"] != event.issuer or previous:
             raise ConcurrencyConflictError(
                 "Unverified existing owner", code="registration_conflict"
             )

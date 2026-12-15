@@ -14,10 +14,12 @@ from app.infrastructure.storage.postgres import get_postgres
 UPSERT_USER = text(
     """
     INSERT INTO auth_user (
-        id, issuer, subject, username, email, display_name, roles, scopes
+        id, issuer, subject, organization, surface, active,
+        username, email, display_name, roles, scopes
     )
     VALUES (
-        :id, :issuer, :subject, :username, :email, :display_name,
+        :id, :issuer, :subject, :organization, :surface, true,
+        :username, :email, :display_name,
         CAST(:roles AS jsonb), CAST(:scopes AS jsonb)
     )
     ON CONFLICT (subject) DO UPDATE SET
@@ -27,8 +29,10 @@ UPSERT_USER = text(
         roles = EXCLUDED.roles,
         scopes = EXCLUDED.scopes,
         updated_at = NOW()
-    WHERE auth_user.issuer=EXCLUDED.issuer
-    RETURNING id, email, display_name, roles, scopes
+    WHERE auth_user.active AND auth_user.issuer=EXCLUDED.issuer
+      AND auth_user.organization=EXCLUDED.organization
+      AND auth_user.surface=EXCLUDED.surface
+    RETURNING id, session_epoch, email, display_name, roles, scopes
     """
 )
 
@@ -36,11 +40,43 @@ UPSERT_USER = text(
 class SqlUserDirectory:
     """Looks the pool up on every call: it is built before PostgreSQL is initialized."""
 
+    async def is_active(
+        self,
+        *,
+        actor_id: str,
+        issuer: str,
+        subject: str,
+        surface: str,
+        organizations: list[str],
+        session_epoch: int,
+    ) -> bool:
+        async with get_postgres().session_factory() as session:
+            return bool(
+                await session.scalar(
+                    text("""
+                SELECT EXISTS (SELECT 1 FROM auth_user WHERE id=:id AND active
+                AND session_epoch=:session_epoch
+                AND issuer=:issuer AND subject=:subject AND surface=:surface
+                AND organization=ANY(CAST(:organizations AS text[])))
+            """),
+                    dict(
+                        id=uuid.UUID(actor_id),
+                        issuer=issuer,
+                        subject=subject,
+                        surface=surface,
+                        organizations=organizations,
+                        session_epoch=session_epoch,
+                    ),
+                )
+            )
+
     async def upsert(
         self,
         *,
         issuer: str,
         subject: str,
+        organization: str,
+        surface: str,
         username: str,
         email: str | None,
         display_name: str | None,
@@ -55,9 +91,17 @@ class SqlUserDirectory:
             if await session.scalar(
                 text("""
                 SELECT EXISTS (SELECT 1 FROM shop WHERE owner_subject=:s
-                AND registration_issuer IS DISTINCT FROM :issuer)
+                AND (registration_issuer IS DISTINCT FROM :issuer
+                OR CAST(:surface AS text) <> 'web'))
+                OR EXISTS (SELECT 1 FROM shop_registration WHERE subject=:s
+                AND (organization <> :organization OR issuer <> :issuer))
             """),
-                {"s": subject, "issuer": issuer},
+                {
+                    "s": subject,
+                    "issuer": issuer,
+                    "surface": surface,
+                    "organization": organization,
+                },
             ):
                 raise ForbiddenError(code="binding_unavailable")
             result = await session.execute(
@@ -66,6 +110,8 @@ class SqlUserDirectory:
                     "id": uuid.uuid4(),
                     "issuer": issuer,
                     "subject": subject,
+                    "organization": organization,
+                    "surface": surface,
                     "username": username,
                     "email": email,
                     "display_name": display_name,
@@ -75,6 +121,8 @@ class SqlUserDirectory:
             )
             row = result.mappings().one_or_none()
             if row is None:
-                raise ForbiddenError(code="binding_unavailable")
+                raise ForbiddenError(
+                    "Account binding unavailable", code="binding_unavailable"
+                )
             await session.commit()
         return dict(row)
