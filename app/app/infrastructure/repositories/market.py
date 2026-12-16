@@ -25,6 +25,8 @@ from app.infrastructure.models.knowbots import (
     PublisherLicense,
 )
 from app.infrastructure.models.market import (
+    EXPERT_TRADE_CONDITION,
+    FORMAL_TRADE_CONDITION,
     Demand,
     DemandResponse,
     FormalAcquisition,
@@ -237,9 +239,7 @@ class SqlMarketRepository:
             select(FormalAcquisition.listing_id)
             .where(
                 FormalAcquisition.listing_id
-                == func.coalesce(
-                    FormalListing.variant_of_listing_id, FormalListing.id
-                ),
+                == func.coalesce(FormalListing.variant_of_listing_id, FormalListing.id),
                 FormalAcquisition.buyer_subject == subject,
             )
             .exists()
@@ -522,9 +522,7 @@ class SqlMarketRepository:
             acquired = base.join(
                 FormalAcquisition,
                 FormalAcquisition.listing_id
-                == func.coalesce(
-                    FormalListing.variant_of_listing_id, FormalListing.id
-                ),
+                == func.coalesce(FormalListing.variant_of_listing_id, FormalListing.id),
             ).where(
                 FormalAcquisition.buyer_subject == owner,
                 FormalListing.scope == "public",
@@ -1413,7 +1411,7 @@ class SqlMarketRepository:
                 .values(id=trade_id, **fields)
                 .on_conflict_do_nothing(
                     index_elements=[Trade.buyer_subject, Trade.listing_ref],
-                    index_where=(Trade.kind == "expert") & Trade.duplicate_of.is_(None),
+                    index_where=EXPERT_TRADE_CONDITION,
                 )
             )
             row = (
@@ -1434,7 +1432,7 @@ class SqlMarketRepository:
                 .values(id=trade_id, **fields)
                 .on_conflict_do_nothing(
                     index_elements=[Trade.buyer_subject, Trade.listing_ref],
-                    index_where=Trade.kind.in_(("formal_expert", "formal_tool")),
+                    index_where=FORMAL_TRADE_CONDITION,
                 )
             )
             row = (

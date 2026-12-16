@@ -119,6 +119,11 @@ class DemandResponse(Base):
     created_at: Mapped[datetime] = _now()
 
 
+# 冲突目标与部分唯一索引共用固定条件，通用执行计划无法用绑定参数推断索引。
+EXPERT_TRADE_CONDITION = text("kind = 'expert' AND duplicate_of IS NULL")
+FORMAL_TRADE_CONDITION = text("kind IN ('formal_expert', 'formal_tool')")
+
+
 class Trade(Base):
     __tablename__ = "trade"
     __table_args__ = (
@@ -127,14 +132,14 @@ class Trade(Base):
             "buyer_subject",
             "listing_ref",
             unique=True,
-            postgresql_where=text("kind = 'expert' AND duplicate_of IS NULL"),
+            postgresql_where=EXPERT_TRADE_CONDITION,
         ),
         Index(
             "ix_trade_buyer_formal_ref",
             "buyer_subject",
             "listing_ref",
             unique=True,
-            postgresql_where=text("kind IN ('formal_expert', 'formal_tool')"),
+            postgresql_where=FORMAL_TRADE_CONDITION,
         ),
     )
 

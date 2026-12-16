@@ -1406,6 +1406,27 @@ def test_id_numbers_are_checked() -> None:
         )
 
 
+@pytest.mark.parametrize("kind", ["formal_expert", "formal_tool", "expert"])
+async def test_trade_is_unique_per_buyer_and_version_with_generic_plan(world, kind):
+    async with world.db() as session:
+        await session.execute(text("SET LOCAL plan_cache_mode = force_generic_plan"))
+        repo = SqlMarketRepository(session)
+        fields = {
+            "kind": kind,
+            "seller_subject": SELLER,
+            "buyer_subject": BUYER,
+            "listing_ref": "test-method@1",
+            "title": "Test",
+        }
+        first = await repo.add_trade(fields)
+        retry = await repo.add_trade(fields)
+        revised = await repo.add_trade(dict(fields, listing_ref="test-method@2"))
+        another = await repo.add_trade(dict(fields, buyer_subject=OTHER))
+        assert first["id"] == retry["id"]
+        assert len({first["id"], revised["id"], another["id"]}) == 3
+        assert await session.scalar(text("SELECT count(*) FROM trade")) == 3
+
+
 async def test_formal_acquire_requires_current_authority_and_exact_buyer(world):
     reference = {
         "method_id": str(uuid.uuid4()),
