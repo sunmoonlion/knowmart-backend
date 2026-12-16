@@ -18,7 +18,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
+from app.application.errors.exceptions import ConcurrencyConflictError
 from app.application.services.knowbot_service import KnowbotService
 from app.infrastructure.repositories.knowbots import SqlKnowbotRepository
 from app.infrastructure.storage.postgres import make_session_factory
@@ -89,27 +89,17 @@ async def test_delivery_summon_list_and_stop_round_trip(db) -> None:
         await deliver(db, "delivery-0003", manifest("2", tagline="改"))
     async with db() as session:
         svc = KnowbotService(SqlKnowbotRepository(session), bindings=AllShareable())
-        found = await svc.summon(
-            owner_subject=OWNER,
-            knowbot_id=str(first.knowbot_id),
-            version="1",
-            runtime="knowbench",
-        )
-        assert found.version.digest == first.digest
-        assert found.version.manifest == manifest()  # 规范化后与交付的一致
+        found = await svc.repo.get_version(first.knowbot_id, "1")
+        assert found and found.digest == first.digest
+        assert found.manifest == manifest()  # 规范化后与交付的一致
         [bot] = await svc.repo.list_for_owner(OWNER)
         assert bot.current_version == "2" and bot.name == "第二版"
         assert [v.version for v in bot.versions] == ["1", "2"]
         await svc.stop(owner_subject=OWNER, knowbot_id=str(bot.id), version="1")
     async with db() as session:
         svc = KnowbotService(SqlKnowbotRepository(session), bindings=AllShareable())
-        with pytest.raises(NotFoundError):
-            await svc.summon(
-                owner_subject=OWNER,
-                knowbot_id=str(first.knowbot_id),
-                version="1",
-                runtime="knowbench",
-            )
+        stopped = await svc.repo.get_version(first.knowbot_id, "1")
+        assert stopped and stopped.status == "stopped"
 
 
 @pytest.mark.asyncio
@@ -128,14 +118,9 @@ async def test_dynamic_catalog_delivery_is_idempotent_and_version_is_immutable(
     assert (await deliver(db, "dynamic-delivery-0001", doc)).replayed
     async with db() as session:
         svc = KnowbotService(SqlKnowbotRepository(session), bindings=AllShareable())
-        found = await svc.summon(
-            owner_subject=OWNER,
-            knowbot_id=str(first.knowbot_id),
-            version="1",
-            runtime="knowbench",
-        )
-        assert found.version.digest == first.digest
-        assert found.version.manifest["pack"] == doc["pack"]
+        found = await svc.repo.get_version(first.knowbot_id, "1")
+        assert found and found.digest == first.digest
+        assert found.manifest["pack"] == doc["pack"]
     doc["pack"]["planning"]["method_text"] = "changed method"
     with pytest.raises(ConcurrencyConflictError):
         await deliver(db, "dynamic-delivery-0002", doc)

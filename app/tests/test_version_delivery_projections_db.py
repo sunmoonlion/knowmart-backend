@@ -26,16 +26,11 @@ async def test_owner_reading_exact_version_gets_selected_version_title(db):
     async with db() as session:
         repo = SqlKnowbotRepository(session)
         detail = await ExpertCatalog(repo).detail(OWNER, str(first.knowbot_id), "1")
-        selected = await KnowbotService(repo).summon(
-            owner_subject=OWNER,
-            knowbot_id=str(first.knowbot_id),
-            version="1",
-            runtime="knowbench",
-        )
-        assert detail["version"] == selected.version.version == "1"
-        assert detail["name"] == selected.name == "季报核对"
-        assert detail["tagline"] == selected.tagline == "交付单季核对表"
-        assert selected.version.manifest["name"] == "季报核对"
+        selected = await repo.get_version(first.knowbot_id, "1")
+        assert selected and detail["version"] == selected.version == "1"
+        assert detail["name"] == selected.manifest["name"] == "季报核对"
+        assert detail["tagline"] == selected.manifest["tagline"] == "交付单季核对表"
+        assert "manifest" not in detail
 
 
 @pytest.mark.asyncio

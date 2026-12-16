@@ -8,6 +8,7 @@ from app.application.errors.exceptions import (
     NotFoundError,
     ServiceUnavailableError,
 )
+from app.application.services.expert_catalog import ExpertCatalog
 from app.application.services.knowbot_service import KnowbotService
 from tests.knowbot_fakes import AllShareable, MemoryKnowbots, manifest
 
@@ -100,15 +101,14 @@ async def test_bad_deliveries_are_rejected_before_any_write(fields: dict) -> Non
 
 
 @pytest.mark.asyncio
-async def test_summon_returns_only_the_owners_active_version() -> None:
+async def test_owner_can_view_version_without_receiving_manifest() -> None:
     svc, repo = service()
     result = await deliver(svc, "delivery-0001", manifest())
     bot_id = str(result.knowbot_id)
-    found = await svc.summon(
-        owner_subject=OWNER, knowbot_id=bot_id, version="1", runtime="knowbench"
-    )
-    assert found.version.digest == result.digest
-    assert found.version.manifest["pack"]["pack_id"] == "fin-forecast"
+    catalog = ExpertCatalog(repo)
+    found = await catalog.detail(OWNER, bot_id, "1")
+    assert found["version"] == "1"
+    assert {"summonable", "manifest", "digest"}.isdisjoint(found)
     for owner, knowbot, version in [
         (OTHER, bot_id, "1"),
         (OWNER, bot_id, "2"),
@@ -118,26 +118,19 @@ async def test_summon_returns_only_the_owners_active_version() -> None:
         ("", bot_id, "1"),
     ]:
         with pytest.raises(NotFoundError):
-            await svc.summon(
-                owner_subject=owner,
-                knowbot_id=knowbot,
-                version=version,
-                runtime="knowbench",
-            )
+            await catalog.detail(owner, knowbot, version)
 
 
 @pytest.mark.asyncio
-async def test_stopped_version_cannot_be_summoned_and_others_cannot_stop() -> None:
+async def test_stopped_version_is_read_only_and_others_cannot_stop() -> None:
     svc, repo = service()
     result = await deliver(svc, "delivery-0001", manifest())
     bot_id = str(result.knowbot_id)
     with pytest.raises(NotFoundError):
         await svc.stop(owner_subject=OTHER, knowbot_id=bot_id, version="1")
     await svc.stop(owner_subject=OWNER, knowbot_id=bot_id, version="1")
-    with pytest.raises(NotFoundError):
-        await svc.summon(
-            owner_subject=OWNER, knowbot_id=bot_id, version="1", runtime="knowbench"
-        )
+    detail = await ExpertCatalog(repo).detail(OWNER, bot_id, "1")
+    assert "summonable" not in detail and "manifest" not in detail
     [bot] = await svc.repo.list_for_owner(OWNER)
     assert bot.versions[0].status == "stopped"
 
@@ -214,19 +207,6 @@ async def test_unlisted_outcomes_are_written_per_version_and_checked() -> None:
             knowbot_ref="knowlab-r1",
             version="1",
             outcome="declined",
-        )
-
-
-@pytest.mark.asyncio
-async def test_summon_only_serves_the_callers_own_runtime() -> None:
-    svc, repo = service()
-    result = await deliver(svc, "delivery-0001", manifest())
-    with pytest.raises(NotFoundError):
-        await svc.summon(
-            owner_subject=OWNER,
-            knowbot_id=str(result.knowbot_id),
-            version="1",
-            runtime="another-runtime",
         )
 
 
@@ -315,7 +295,7 @@ async def test_self_use_turns_public_after_a_recheck_and_category_is_kept() -> N
 async def test_sold_versions_go_on_hold_when_their_data_fails_and_come_back() -> None:
     checker = AllShareable()
     repo = MemoryKnowbots()
-    svc = KnowbotService(repo, bindings=checker, public_market=True)
+    svc = KnowbotService(repo, bindings=checker)
     result = await _deliver(svc, "delivery-0001", manifest(), request_public=True)
     await _deliver(svc, "delivery-0002", manifest("2"))  # 自用的不核
     bot_id = str(result.knowbot_id)
@@ -326,14 +306,19 @@ async def test_sold_versions_go_on_hold_when_their_data_fails_and_come_back() ->
     held = repo.versions[(result.knowbot_id, "1")]
     assert (held.status, held.held_reason) == ("held", "binding_not_shareable")
     assert (await svc.check_bindings())["held"] == 0  # 重复跑不多做
-    # 主人照样能请；别人请不了（就算公开）
-    await svc.summon(
-        owner_subject=OWNER, knowbot_id=bot_id, version="1", runtime="knowbench"
+    catalog = ExpertCatalog(repo, public_market=True)
+    detail = await catalog.detail(OWNER, bot_id, "1")
+    assert detail["version"] == "1"
+    assert {v["version"]: v["status"] for v in detail["versions"]} == {
+        "2": "active",
+        "1": "held",
+    }
+    assert (
+        next(v["held_reason"] for v in detail["versions"] if v["version"] == "1")
+        == "binding_not_shareable"
     )
     with pytest.raises(NotFoundError):
-        await svc.summon(
-            owner_subject=OTHER, knowbot_id=bot_id, version="1", runtime="knowbench"
-        )
+        await catalog.detail(OTHER, bot_id, "1")
     checker.down = True
     assert (await svc.check_bindings())["skipped"] == "knowbase_unavailable"
     checker.down = False
@@ -367,7 +352,7 @@ async def test_withdraw_public_clears_public_and_releases_public_only_hold() -> 
     许可不够而挂起则恢复 active。"""
     checker = AllShareable()
     repo = MemoryKnowbots()
-    svc = KnowbotService(repo, bindings=checker, public_market=True)
+    svc = KnowbotService(repo, bindings=checker)
     result = await svc.deliver(
         delivery_id="knowlab-delivery-1",
         owner_subject=OWNER,
@@ -382,17 +367,13 @@ async def test_withdraw_public_clears_public_and_releases_public_only_hold() -> 
     await svc.withdraw_public(owner_subject=OWNER, knowbot_id=bot_id, version="1")
     v = repo.versions[(result.knowbot_id, "1")]
     assert not v.public_allowed and v.status == "active" and v.held_reason is None
-    # 主人自用召唤照常可用
-    await svc.summon(
-        owner_subject=OWNER, knowbot_id=bot_id, version="1", runtime="knowbench"
-    )
+    assert (await ExpertCatalog(repo).detail(OWNER, bot_id, "1"))["version"] == "1"
 
 
 @pytest.mark.asyncio
-async def test_fixed_manifest_cannot_be_delivered_or_summoned_even_if_marked_active():
+async def test_fixed_manifest_cannot_be_delivered_or_displayed_even_if_marked_active():
     from dataclasses import replace
 
-    from app.application.services.expert_catalog import ExpertCatalog
     from tests.knowbot_fakes import historical_manifest
 
     svc, repo = service()
@@ -407,10 +388,3 @@ async def test_fixed_manifest_cannot_be_delivered_or_summoned_even_if_marked_act
     for version in (None, "1"):
         with pytest.raises(NotFoundError):
             await ExpertCatalog(repo).detail(OWNER, str(receipt.knowbot_id), version)
-    with pytest.raises(NotFoundError):
-        await svc.summon(
-            owner_subject=OWNER,
-            knowbot_id=str(receipt.knowbot_id),
-            version="1",
-            runtime="knowbench",
-        )

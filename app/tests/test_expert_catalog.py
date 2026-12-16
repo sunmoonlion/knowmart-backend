@@ -216,12 +216,12 @@ async def test_detail_for_the_owner_shows_steps_and_versions() -> None:
     svc = catalog(repo)
     detail = await svc.detail(ME, str(bot))
     # 第 2 版停用了：默认给最新的可用版
-    assert detail["version"] == "1" and detail["summonable"] is True
+    assert detail["version"] == "1" and "summonable" not in detail
     assert [v["version"] for v in detail["versions"]] == ["2", "1"]
     assert detail["sections"]["steps"] == []  # 动态目录在委托时才确定步骤
     assert detail["publisher"] is None
     stopped = await svc.detail(ME, str(bot), "2")
-    assert stopped["version"] == "2" and stopped["summonable"] is False
+    assert stopped["version"] == "2" and "summonable" not in stopped
     for bad in ("9", "x", "0"):
         with pytest.raises(NotFoundError):
             await svc.detail(ME, str(bot), bad)
@@ -315,9 +315,7 @@ async def test_a_version_reviewed_for_self_use_stays_with_its_owner() -> None:
     """knowlab 把第 1 版审成公开、第 2 版审成自用：别人看到、请到的是第 1 版，第 2 版
     只给主人（Fable 评审 P2-2）。"""
     repo = MemoryKnowbots()
-    svc = KnowbotService(
-        repo, public_market=True, bindings=AllShareable(), now=lambda: NOW
-    )
+    svc = KnowbotService(repo, bindings=AllShareable(), now=lambda: NOW)
     first = await svc.deliver(
         delivery_id="knowlab-expert-1",
         owner_subject=ME,
@@ -340,19 +338,13 @@ async def test_a_version_reviewed_for_self_use_stays_with_its_owner() -> None:
     mine = await catalog(repo, public_market=True).detail(ME, str(first.knowbot_id))
     assert mine["version"] == "2"
     with pytest.raises(NotFoundError):
-        await svc.summon(
-            owner_subject=OTHER,
-            knowbot_id=str(first.knowbot_id),
-            version="2",
-            runtime="knowbench",
+        await catalog(repo, public_market=True).detail(
+            OTHER, str(first.knowbot_id), "2"
         )
-    got = await svc.summon(
-        owner_subject=OTHER,
-        knowbot_id=str(first.knowbot_id),
-        version="1",
-        runtime="knowbench",
+    got = await catalog(repo, public_market=True).detail(
+        OTHER, str(first.knowbot_id), "1"
     )
-    assert got.version.version == "1"
+    assert got["version"] == "1" and "manifest" not in got
 
 
 @pytest.mark.asyncio

@@ -75,14 +75,14 @@ def _seen_by(bot: KnowbotRecord, viewer: str) -> KnowbotRecord:
 
 
 def _usable(version: KnowbotVersionRecord, owned: bool) -> bool:
-    """请得了：在售的；待处理的（所绑数据失效，0043 第 4.3 节）只有主人请得了。"""
+    """在售版优先显示，待处理版仅供作者查验。"""
     return version.manifest.get("schema") == SCHEMA_V3 and (
         version.status == "active" or (owned and version.status == "held")
     )
 
 
 def _latest(bot: KnowbotRecord, viewer: str) -> KnowbotVersionRecord | None:
-    """最新的可用版；都停用了就是最新的一版（还能看，请不了）。"""
+    """优先显示可用版，均已停用时显示末版状态。"""
     active = [v for v in bot.versions if _usable(v, bot.owner_subject == viewer)]
     pool = active or list(bot.versions)
     return max(pool, key=lambda v: int(v.version)) if pool else None
@@ -123,7 +123,6 @@ class ExpertCatalog:
         return True
 
     def _item(self, bot: KnowbotRecord, owner_subject: str) -> dict[str, Any]:
-        owned = bot.owner_subject == owner_subject
         latest = _latest(bot, owner_subject)
         assert latest is not None
         return {
@@ -132,7 +131,6 @@ class ExpertCatalog:
             "tagline": bot.tagline,
             "category": category_view(bot.category),
             "version": latest.version,
-            "summonable": _usable(latest, owned),
             "updated_at": latest.delivered_at.isoformat(),
             "owned": bot.owner_subject == owner_subject,
         }
@@ -336,7 +334,6 @@ class ExpertCatalog:
             "category": category_view(bot.category),
             "owned": owned,
             "version": selected.version,
-            "summonable": _usable(selected, owned),
             "updated_at": selected.delivered_at.isoformat(),
             "versions": [
                 {

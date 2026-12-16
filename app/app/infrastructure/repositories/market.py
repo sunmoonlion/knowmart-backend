@@ -25,7 +25,6 @@ from app.infrastructure.models.knowbots import (
     PublisherLicense,
 )
 from app.infrastructure.models.market import (
-    EXPERT_TRADE_CONDITION,
     FORMAL_TRADE_CONDITION,
     Demand,
     DemandResponse,
@@ -1376,19 +1375,6 @@ class SqlMarketRepository:
         ).scalars()
         return [_row(r) for r in rows]
 
-    async def expert_trade(self, buyer: str, listing_ref: str) -> dict[str, Any] | None:
-        row = (
-            await self.session.execute(
-                select(Trade).where(
-                    Trade.buyer_subject == buyer,
-                    Trade.listing_ref == listing_ref,
-                    Trade.kind == "expert",
-                    Trade.duplicate_of.is_(None),
-                )
-            )
-        ).scalar_one_or_none()
-        return _row(row) if row is not None else None
-
     async def trades_for_formal(self, method_ref_prefix: str) -> list[dict[str, Any]]:
         rows = (
             await self.session.execute(
@@ -1403,52 +1389,27 @@ class SqlMarketRepository:
         ).scalars()
         return [_row(r) for r in rows]
 
-    async def add_trade(self, fields: dict[str, Any]) -> dict[str, Any]:
-        if fields.get("kind") == "expert":
-            trade_id = uuid.uuid4()
+    async def add_formal_trade(self, fields: dict[str, Any]) -> dict[str, Any]:
+        if fields.get("kind") not in ("formal_expert", "formal_tool"):
+            raise ValueError("Only formal listings can be acquired")
+        trade_id = uuid.uuid4()
+        await self.session.execute(
+            pg_insert(Trade)
+            .values(id=trade_id, **fields)
+            .on_conflict_do_nothing(
+                index_elements=[Trade.buyer_subject, Trade.listing_ref],
+                index_where=FORMAL_TRADE_CONDITION,
+            )
+        )
+        row = (
             await self.session.execute(
-                pg_insert(Trade)
-                .values(id=trade_id, **fields)
-                .on_conflict_do_nothing(
-                    index_elements=[Trade.buyer_subject, Trade.listing_ref],
-                    index_where=EXPERT_TRADE_CONDITION,
+                select(Trade).where(
+                    Trade.buyer_subject == fields["buyer_subject"],
+                    Trade.listing_ref == fields["listing_ref"],
+                    Trade.kind.in_(("formal_expert", "formal_tool")),
                 )
             )
-            row = (
-                await self.session.execute(
-                    select(Trade).where(
-                        Trade.buyer_subject == fields["buyer_subject"],
-                        Trade.listing_ref == fields["listing_ref"],
-                        Trade.kind == "expert",
-                        Trade.duplicate_of.is_(None),
-                    )
-                )
-            ).scalar_one()
-            return _row(row)
-        if fields.get("kind") in ("formal_expert", "formal_tool"):
-            trade_id = uuid.uuid4()
-            await self.session.execute(
-                pg_insert(Trade)
-                .values(id=trade_id, **fields)
-                .on_conflict_do_nothing(
-                    index_elements=[Trade.buyer_subject, Trade.listing_ref],
-                    index_where=FORMAL_TRADE_CONDITION,
-                )
-            )
-            row = (
-                await self.session.execute(
-                    select(Trade).where(
-                        Trade.buyer_subject == fields["buyer_subject"],
-                        Trade.listing_ref == fields["listing_ref"],
-                        Trade.kind.in_(("formal_expert", "formal_tool")),
-                    )
-                )
-            ).scalar_one()
-            return _row(row)
-        row = Trade(**({"id": uuid.uuid4()} | fields))
-        self.session.add(row)
-        await self.session.flush()
-        await self.session.refresh(row)
+        ).scalar_one()
         return _row(row)
 
     async def start_trade(self, fields: dict[str, Any]) -> dict[str, Any]:

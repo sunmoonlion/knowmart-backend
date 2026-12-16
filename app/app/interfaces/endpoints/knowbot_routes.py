@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 from typing import Annotated, Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path
@@ -17,14 +16,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import (
-    BadRequestError,
     ForbiddenError,
-    NotFoundError,
 )
 from app.application.services.knowbot_service import KnowbotService
 from app.application.services.market import MarketService
 from app.bootstrap.knowbots import knowbot_service, market_service
-from app.domain.cross_app import clean_origin, known_apps, return_url
 from app.domain.knowbots.delivery import KnowbotDeliveryV1
 from app.domain.market import (
     DemandIn,
@@ -47,7 +43,6 @@ from app.interfaces.http.internal.host_guard import internal_host_only
 from app.interfaces.http.middleware.auth import (
     get_web_browser_session,
 )
-from core.config import Settings, get_settings
 
 CONTRACT_VERSION = 1
 NO_STORE = {"Cache-Control": "no-store"}
@@ -66,11 +61,6 @@ def service(
     return knowbot_service(session)
 
 
-def knowbot_settings() -> Settings:
-    """测试用依赖覆盖换配置。"""
-    return get_settings()
-
-
 Service = Annotated[KnowbotService, Depends(service)]
 
 
@@ -82,13 +72,6 @@ def market_for_request(
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
-
-class SummonReturnIn(Strict):
-    demand_id: UUID | None = None
-    response_id: UUID | None = None
-    source: str = Field(alias="from", min_length=1, max_length=64)
-    ref: str | None = Field(default=None, max_length=256)
 
 
 @internal_router.post("/deliveries")
@@ -241,50 +224,6 @@ async def demand_for_user(
     )
 
 
-def _split_ref(ref: str) -> tuple[str, str]:
-    knowbot_id, sep, version = ref.partition("@")
-    if not sep or not knowbot_id or not version:
-        raise NotFoundError("No such knowbot", code="knowbot_not_found")
-    return knowbot_id, version
-
-
-@internal_router.get("/owners/{owner_subject}/knowbots/{knowbot_ref}")
-async def summon(
-    caller: Annotated[ServiceCaller, Depends(require_summon_service)],
-    svc: Service,
-    market: Annotated[MarketService, Depends(market_for_request)],
-    owner_subject: Annotated[str, Path(min_length=1, max_length=512)],
-    knowbot_ref: Annotated[str, Path(min_length=3, max_length=160)],
-) -> JSONResponse:
-    """运行方「请」：这个所有者的这一版清单原文与摘要。请的是别人的，记一笔成交（同一个人
-    同一版只记一次；AI 替他请的也是这样，decisions 10-29）。
-
-    别人的、停用的、没有的、运行方不是这个调用方的，都是 404。
-    """
-    knowbot_id, version = _split_ref(knowbot_ref)
-    found = await svc.summon(
-        owner_subject=owner_subject,
-        knowbot_id=knowbot_id,
-        version=version,
-        runtime=caller.caller,
-    )
-    await market.record_summon(
-        buyer=owner_subject, knowbot_id=str(found.knowbot_id), version=version
-    )
-    return JSONResponse(
-        content={
-            "contract_version": CONTRACT_VERSION,
-            "knowbot_id": str(found.knowbot_id),
-            "name": found.name,
-            "tagline": found.tagline,
-            "version": found.version.version,
-            "digest": found.version.digest,
-            "manifest": found.version.manifest,
-        },
-        headers=NO_STORE,
-    )
-
-
 @web_router.post("/{knowbot_id}/versions/{version}/stop", status_code=204)
 async def stop_version(
     session: Annotated[BrowserSession, Depends(get_web_browser_session)],
@@ -297,66 +236,6 @@ async def stop_version(
         owner_subject=session.principal.subject, knowbot_id=knowbot_id, version=version
     )
     return Response(status_code=204, headers=NO_STORE)
-
-
-def _with_knowbot(url: str, knowbot: str) -> str:
-    parts = urlsplit(url)
-    query = [
-        (k, v)
-        for k, v in parse_qsl(parts.query, keep_blank_values=True)
-        if k != "knowbot"
-    ]
-    query.append(("knowbot", knowbot))
-    return urlunsplit(parts._replace(query=urlencode(query)))
-
-
-@web_router.post("/{knowbot_id}/versions/{version}/summon-return")
-async def summon_return(
-    session: Annotated[BrowserSession, Depends(get_web_browser_session)],
-    body: SummonReturnIn,
-    svc: Service,
-    market: Annotated[MarketService, Depends(market_for_request)],
-    settings: Annotated[Settings, Depends(knowbot_settings)],
-    knowbot_id: Annotated[str, Path(max_length=64)],
-    version: Annotated[str, Path(max_length=16)],
-) -> JSONResponse:
-    """「请这位」：核验是自己的、未停用的、运行方是来源应用的这一版，带上
-    knowbot=<分身>@<版本> 回去。
-
-    回跳地址按 from 只从本应用配置里查，链接里带的任何地址都不用（跨应用跳转规则）。
-    对方收到后还会按自己的会话向这里的内部接口再核一次，伪造参数只会得到「找不到」。
-    """
-    sources = settings.cross_app_sources()
-    origin = clean_origin(body.source, body.ref, known_apps=known_apps(sources))
-    target = return_url(sources.get(origin.app) if origin else None, origin)
-    if origin is None or target is None:
-        raise BadRequestError(
-            "There is no registered place to return to", code="no_return_target"
-        )
-    # 从哪个运行方来，就只能选运行方是它的分身
-    found = await svc.summon(
-        owner_subject=session.principal.subject,
-        knowbot_id=knowbot_id,
-        version=version,
-        runtime=origin.app,
-    )
-    # 请的是别人公开的专家：记一笔成交（供需市场，本期不收钱）
-    await market.record_summon(
-        buyer=session.principal.subject,
-        knowbot_id=str(found.knowbot_id),
-        version=found.version.version,
-        demand_id=str(body.demand_id) if body.demand_id else None,
-        response_id=str(body.response_id) if body.response_id else None,
-    )
-    return JSONResponse(
-        content={
-            "contract_version": CONTRACT_VERSION,
-            "return_url": _with_knowbot(
-                target, f"{found.knowbot_id}@{found.version.version}"
-            ),
-        },
-        headers=NO_STORE,
-    )
 
 
 @internal_router.post("/formal-methods/self-listings")

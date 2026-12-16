@@ -57,14 +57,6 @@ class DeliveryResult:
     replayed: bool
 
 
-@dataclass(frozen=True)
-class SummonedVersion:
-    knowbot_id: uuid.UUID
-    name: str
-    tagline: str
-    version: KnowbotVersionRecord
-
-
 def _require(pattern: re.Pattern[str], value: object, field: str) -> str:
     if not isinstance(value, str) or not pattern.fullmatch(value):
         raise BadRequestError(f"{field} is invalid", code=f"{field}_invalid")
@@ -80,14 +72,12 @@ class KnowbotService:
         self,
         repo: KnowbotRepository,
         *,
-        public_market: bool = False,
         bindings: BindingChecker | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.repo = repo
         # 平台开了公开（PUBLIC_MARKET_ENABLED）：公开、资质有效的专家别人也能请
         # （SDD 0018 第十一节）
-        self.public_market = public_market
         # knowbase 核所绑数据（0043 第 4.3 节）；没配时带绑定的清单一律不收
         self.bindings = bindings
         self.now = now
@@ -268,69 +258,6 @@ class KnowbotService:
         if bot is None or bot.owner_subject != owner_subject:
             raise _not_found()
         return bot
-
-    async def summon(
-        self,
-        *,
-        owner_subject: str,
-        knowbot_id: str,
-        version: str,
-        runtime: str,
-    ) -> SummonedVersion:
-        """运行方「请」：所有者自己的，或公开、资质有效的；未停用的、运行方是这个调用方的这一版。
-
-        owner_subject 是请的人（运行方那头的登录用户）。
-        """
-        bot = await self._summonable(owner_subject, knowbot_id)
-        if not VERSION.fullmatch(version or ""):
-            raise _not_found()
-        found = await self.repo.get_version(bot.id, version)
-        mine = bot.owner_subject == owner_subject
-        # 待处理的（所绑数据失效）别人请不了，主人照样能请
-        if found is None or found.status not in (
-            ("active", "held") if mine else ("active",)
-        ):
-            raise _not_found()
-        if bot.owner_subject != owner_subject and not found.public_allowed:
-            raise _not_found()  # 审成自用的那一版只给主人（Fable 评审 P2-2）
-        if (
-            found.manifest.get("schema") != SCHEMA_V3
-            or found.manifest.get("runtime") != runtime
-        ):
-            raise _not_found()
-        return SummonedVersion(
-            knowbot_id=bot.id,
-            name=found.manifest["name"],
-            tagline=found.manifest.get("tagline", ""),
-            version=found,
-        )
-
-    async def _summonable(self, subject: str, knowbot_id: str) -> KnowbotRecord:
-        """自己的都能请；别人的要平台开了公开、专家公开、发布主体在这个类目上有效、
-        主人的小店没被停（SDD 0018 第十一节第 7 之二小节）。"""
-        if not OWNER.fullmatch(subject or ""):
-            raise _not_found()
-        try:
-            bot_id = uuid.UUID(knowbot_id)
-        except (ValueError, TypeError) as exc:
-            raise _not_found() from exc
-        bot = await self.repo.get_knowbot(bot_id)
-        if bot is None:
-            raise _not_found()
-        if bot.owner_subject == subject:
-            return bot
-        if (
-            self.public_market
-            and bot.visibility == "public"
-            and bot.publisher_id is not None
-            and await self.repo.licensed_publisher(
-                bot.publisher_id, bot.category, today=self.now().date()
-            )
-            is not None
-            and await self.repo.owner_shop_open(bot.owner_subject)
-        ):
-            return bot
-        raise _not_found()
 
     async def stop(
         self,

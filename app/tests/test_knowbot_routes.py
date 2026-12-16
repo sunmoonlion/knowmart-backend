@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -17,7 +16,7 @@ from app.infrastructure.security.relation_auth import (
     require_summon_service,
 )
 from app.interfaces.endpoints import knowbot_routes
-from app.main import app, settings
+from app.main import app
 from tests.knowbot_fakes import AllShareable, MemoryKnowbots, manifest
 from tests.test_auth_routes_security import FakeAuthService, session
 
@@ -33,32 +32,19 @@ def wired(monkeypatch: pytest.MonkeyPatch):
     fake_auth = FakeAuthService({"member": session("web", "profile:read")})
     monkeypatch.setattr(auth_middleware, "web_auth_service", fake_auth)
     app.dependency_overrides[knowbot_routes.service] = lambda: svc
-    app.dependency_overrides[knowbot_routes.market_for_request] = lambda: SUMMONS
-    SUMMONS.calls.clear()
+    app.dependency_overrides[knowbot_routes.market_for_request] = lambda: (
+        DELIVERY_MARKET
+    )
+    DELIVERY_MARKET.calls.clear()
     app.dependency_overrides[require_deliver_service] = lambda: _caller("knowlab")
     app.dependency_overrides[require_summon_service] = lambda: _caller("knowbench")
-    app.dependency_overrides[knowbot_routes.knowbot_settings] = lambda: (
-        settings.model_copy(
-            update={
-                "cross_app_sources_json": (
-                    '{"knowbench": {"return_url": '
-                    '"https://knowbench.example.test/zh-CN/workbench?ref={ref}"}}'
-                )
-            }
-        )
-    )
     yield svc, repo
     app.dependency_overrides.clear()
 
 
-class Summons:
-    """市场的替身：「请这位」时记一笔成交（请别人公开的专家才记，SDD 0018）。"""
-
+class DeliveryMarket:
     def __init__(self) -> None:
         self.calls: list[dict] = []
-
-    async def record_summon(self, **kw):  # type: ignore[no-untyped-def]
-        self.calls.append(kw)
 
     async def ask_public_on_delivery(self, subject: str, knowbot_id: str) -> str:
         self.calls.append({"ask_public": knowbot_id, "subject": subject})
@@ -68,7 +54,7 @@ class Summons:
         self.calls.append({"withdraw_public": knowbot_id, "subject": subject})
 
 
-SUMMONS = Summons()
+DELIVERY_MARKET = DeliveryMarket()
 
 
 def _caller(name: str) -> ServiceCaller:
@@ -117,7 +103,7 @@ async def test_delivery_is_201_then_200_on_replay_and_409_on_change(wired) -> No
 async def test_delivery_may_ask_to_go_public(wired) -> None:
     async with client() as c:
         plain = (await _deliver(c, "delivery-0001")).json()
-        assert "listing_status" not in plain and SUMMONS.calls == []
+        assert "listing_status" not in plain and DELIVERY_MARKET.calls == []
         asked = await c.post(
             "/api/internal/v1/knowmart/deliveries",
             json={
@@ -131,7 +117,9 @@ async def test_delivery_may_ask_to_go_public(wired) -> None:
         assert asked.status_code == 201
         assert asked.json()["listing_status"] == "pending"
         assert asked.json()["version"] == "2"
-        assert SUMMONS.calls == [{"ask_public": plain["knowbot_id"], "subject": OWNER}]
+        assert DELIVERY_MARKET.calls == [
+            {"ask_public": plain["knowbot_id"], "subject": OWNER}
+        ]
 
 
 @pytest.mark.asyncio
@@ -255,7 +243,7 @@ async def test_knowlab_withdraws_public_without_stopping_version(wired) -> None:
             res = await c.post(base.format(owner=OWNER) + "/versions/1/withdraw-public")
             assert res.status_code == 204
         summon = f"/api/internal/v1/knowmart/owners/{OWNER}/knowbots/{knowbot}@1"
-        assert (await c.get(summon)).status_code == 200
+        assert (await c.get(summon)).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -286,17 +274,13 @@ async def test_knowlab_experts_are_not_stopped_here(wired) -> None:
 
 
 @pytest.mark.asyncio
-async def test_summon_is_owner_scoped_and_hides_others(wired) -> None:
+async def test_retired_manifest_read_never_returns_raw_packages(wired) -> None:
     async with client() as c:
         knowbot = (await _deliver(c, "delivery-0001")).json()["knowbot_id"]
-        ok = await c.get(
-            f"/api/internal/v1/knowmart/owners/{OWNER}/knowbots/{knowbot}@1"
-        )
-        assert ok.status_code == 200
-        body = ok.json()
-        assert body["manifest"]["pack"]["pack_id"] == "fin-forecast"
-        assert body["digest"].startswith("sha256:")
-        assert ok.headers["cache-control"] == "no-store"
+        path = f"/api/internal/v1/knowmart/owners/{OWNER}/knowbots/{knowbot}@1"
+        assert (await c.get(path)).status_code == 404
+        assert (await c.get(path)).status_code == 404
+        assert not DELIVERY_MARKET.calls
         for path in (
             f"/api/internal/v1/knowmart/owners/someone-else/knowbots/{knowbot}@1",
             f"/api/internal/v1/knowmart/owners/{OWNER}/knowbots/{knowbot}@2",
@@ -323,7 +307,9 @@ async def test_internal_routes_require_their_own_relation() -> None:
             },
         )
         assert no_token.status_code == 401
-        no_token = await c.get("/api/internal/v1/knowmart/owners/u/knowbots/x@1")
+        no_token = await c.post(
+            "/api/internal/v1/knowmart/formal-methods/eligible", json={}
+        )
         assert no_token.status_code == 401
         no_token = await c.post(
             "/api/internal/v1/knowmart/owners/u/knowbots/x/versions/1/stop"
@@ -358,52 +344,28 @@ async def test_stop_needs_csrf_and_blocks_new_summons(wired) -> None:
 
 
 @pytest.mark.asyncio
-async def test_summon_return_goes_back_to_the_registered_place(wired) -> None:
+async def test_removed_return_cannot_record_a_trade_or_close_a_demand(wired):
     async with client() as c:
-        knowbot = (await _deliver(c, "delivery-0001")).json()["knowbot_id"]
+        bot = (await _deliver(c, "delivery-0001")).json()["knowbot_id"]
         c.cookies.set("sunmoonai_knowmart_web_sid", "member")
-        url = f"/api/web/v1/knowbots/{knowbot}/versions/1/summon-return"
+        url = f"/api/web/v1/knowbots/{bot}/versions/1/summon-return"
         headers = {"Origin": ORIGIN, "X-CSRF-Token": CSRF}
-        ok = await c.post(
-            url, json={"from": "knowbench", "ref": "task-42"}, headers=headers
-        )
-        assert ok.status_code == 200
-        target = urlsplit(ok.json()["return_url"])
-        assert target.netloc == "knowbench.example.test"
-        assert target.path == "/zh-CN/workbench"
-        assert parse_qs(target.query) == {
-            "ref": ["task-42"],
-            "knowbot": [f"{knowbot}@1"],
-        }
-        # 交给市场判是不是请别人的（是才记成交）
-        standalone = {
-            "buyer": OWNER,
-            "knowbot_id": knowbot,
-            "version": "1",
-            "demand_id": None,
-            "response_id": None,
-        }
-        assert SUMMONS.calls == [standalone]
-        chosen = {
-            "demand_id": "a88ffbfc-017a-403d-b3ac-e579752d99a0",
-            "response_id": "b21afb70-3be7-4682-8c4d-e11fb2362937",
-        }
-        linked = await c.post(
-            url, json={"from": "knowbench", **chosen}, headers=headers
-        )
-        assert linked.status_code == 200 and SUMMONS.calls[-1] == {
-            **standalone,
-            **chosen,
-        }
-        unknown = await c.post(url, json={"from": "evil", "ref": "x"}, headers=headers)
-        assert unknown.status_code == 400
-        assert (await c.post(url, json={"from": "knowbench"})).status_code == 403
-        other = f"/api/web/v1/knowbots/{knowbot}/versions/9/summon-return"
-        missing = await c.post(other, json={"from": "knowbench"}, headers=headers)
-        assert missing.status_code == 404
+        for body in (
+            {"from": "knowbench", "ref": "expert"},
+            {
+                "from": "knowbench",
+                "demand_id": str(uuid.uuid4()),
+                "response_id": str(uuid.uuid4()),
+            },
+        ):
+            for _ in range(2):
+                assert (
+                    await c.post(url, json=body, headers=headers)
+                ).status_code == 404
+        assert not DELIVERY_MARKET.calls
 
 
-class FakeMarket(Summons):
+class FakeMarket(DeliveryMarket):
     async def expert_terms(self, buyer, entries):  # type: ignore[no-untyped-def]
         return [{**e, "price": "5.00", "free": False} for e in entries]
 
@@ -447,7 +409,7 @@ async def test_planning_window_accepts_only_knowbench_and_bounded_queries(
     async def page(body):
         return {"owner_subject": body.owner_subject, "references": [], "more": False}
 
-    monkeypatch.setattr(SUMMONS, "planning_window", page, raising=False)
+    monkeypatch.setattr(DELIVERY_MARKET, "planning_window", page, raising=False)
     path = "/api/internal/v1/knowmart/formal-methods/planning-window"
     async with client() as c:
         body = {"owner_subject": OWNER, "offset": 0, "limit": 100}

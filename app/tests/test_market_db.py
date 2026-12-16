@@ -255,7 +255,7 @@ async def test_a_publisher_is_reviewed_before_it_counts(world: World) -> None:
 # ---------- 专家条目 ----------
 
 
-async def test_an_expert_goes_public_after_review_and_others_can_ask_it(
+async def test_reviewed_expert_is_visible_without_recording_a_trade(
     world: World,
     db,  # noqa: F811
 ) -> None:
@@ -297,19 +297,12 @@ async def test_an_expert_goes_public_after_review_and_others_can_ask_it(
 
     await world.run(go_public)
     async with db() as session:
-        knowbots = KnowbotService(SqlKnowbotRepository(session), public_market=True)
-        found = await knowbots.summon(
-            owner_subject=BUYER, knowbot_id=str(bot), version="1", runtime="knowbench"
-        )
-        assert found.version.version == "1"
-        closed = KnowbotService(SqlKnowbotRepository(session), public_market=False)
+        knowbots = ExpertCatalog(SqlKnowbotRepository(session), public_market=True)
+        found = await knowbots.detail(BUYER, str(bot), "1")
+        assert found["version"] == "1"
+        closed = ExpertCatalog(SqlKnowbotRepository(session), public_market=False)
         with pytest.raises(NotFoundError):  # 平台没开公开：别人请不了
-            await closed.summon(
-                owner_subject=BUYER,
-                knowbot_id=str(bot),
-                version="1",
-                runtime="knowbench",
-            )
+            await closed.detail(BUYER, str(bot), "1")
 
     async def trade(svc: MarketService, admin: MarketAdmin):
         # 「找专家」看的（decisions 10-29「AI 请专家」）：公开信息、价格、免不免费请
@@ -321,17 +314,24 @@ async def test_an_expert_goes_public_after_review_and_others_can_ask_it(
             False,
         )
         assert (entry["price"], entry["free"]) == ("9.90", False)
-        assert (
-            await svc.record_summon(buyer=SELLER, knowbot_id=str(bot), version="1")
-            is None
-        )
-        made = await svc.record_summon(buyer=BUYER, knowbot_id=str(bot), version="1")
-        assert made and made["price"] == "9.90" and made["listing_ref"] == f"{bot}@1"
-        # 同一个人请同一版只记一次；请过的这一版再找就算免费
-        assert (
-            await svc.record_summon(buyer=BUYER, knowbot_id=str(bot), version="1")
-            is None
-        )
+        assert not await svc.my_trades(BUYER, "buyer")
+        # Seed a receipt for review/reply checks. Browsing can no longer issue it.
+        from app.infrastructure.models.market import Trade
+
+        async with db() as session, session.begin():
+            session.add(
+                Trade(
+                    id=uuid.uuid4(),
+                    kind="expert",
+                    buyer_subject=BUYER,
+                    seller_subject=SELLER,
+                    listing_ref=f"{bot}@1",
+                    title="Test",
+                    price=Decimal("9.90"),
+                )
+            )
+        [made] = await svc.my_trades(BUYER, "buyer")
+        assert made["price"] == "9.90" and made["listing_ref"] == f"{bot}@1"
         assert (await svc.expert_terms(BUYER, seen))[0]["free"] is True
         await svc.review(BUYER, made["trade_id"], ReviewIn(rating=4, text="好用"))
         with pytest.raises(ConcurrencyConflictError):
@@ -354,7 +354,9 @@ async def test_an_expert_goes_public_after_review_and_others_can_ask_it(
             catalog = ExpertCatalog(repo, public_market=True, now=lambda: NOW)
             with pytest.raises(NotFoundError):
                 await catalog.detail(BUYER, str(bot), "1")
-            assert (await catalog.detail(SELLER, str(bot), "1"))["summonable"]
+            assert (await catalog.detail(SELLER, str(bot), "1"))["versions"][0][
+                "status"
+            ] == "held"
         [mine] = await svc.my_experts(SELLER)
         assert [(h["version"], h["reason"]) for h in mine["held"]] == [
             ("1", "binding_deleted")
@@ -362,14 +364,9 @@ async def test_an_expert_goes_public_after_review_and_others_can_ask_it(
 
     await world.run(on_hold)
     async with db() as session:
-        knowbots = KnowbotService(SqlKnowbotRepository(session), public_market=True)
+        knowbots = ExpertCatalog(SqlKnowbotRepository(session), public_market=True)
         with pytest.raises(NotFoundError):
-            await knowbots.summon(
-                owner_subject=BUYER,
-                knowbot_id=str(bot),
-                version="1",
-                runtime="knowbench",
-            )
+            await knowbots.detail(BUYER, str(bot), "1")
 
 
 async def test_knowlab_asks_public_on_delivery_only_qualified_go_to_review(
@@ -447,31 +444,16 @@ async def test_new_delivery_rechecks_category_before_reusing_public_listing(
 
     await world.run(check)
     async with db() as session:
-        svc = KnowbotService(SqlKnowbotRepository(session), public_market=True)
+        svc = ExpertCatalog(SqlKnowbotRepository(session), public_market=True)
         # 保留作者使用和不可变版本；其他用户必须等新类目审核完成。
-        assert (
-            await svc.summon(
-                owner_subject=SELLER,
-                knowbot_id=str(bot),
-                version="2",
-                runtime="knowbench",
-            )
-        ).version.manifest == manifest("2")
+        assert (await svc.detail(SELLER, str(bot), "2"))["name"] == manifest("2")[
+            "name"
+        ]
         if status == "public":
-            await svc.summon(
-                owner_subject=BUYER,
-                knowbot_id=str(bot),
-                version="2",
-                runtime="knowbench",
-            )
+            await svc.detail(BUYER, str(bot), "2")
         else:
             with pytest.raises(NotFoundError):
-                await svc.summon(
-                    owner_subject=BUYER,
-                    knowbot_id=str(bot),
-                    version="2",
-                    runtime="knowbench",
-                )
+                await svc.detail(BUYER, str(bot), "2")
 
 
 @pytest.mark.parametrize("old_status", ["pending", "public", "taken_down"])
@@ -534,8 +516,8 @@ async def test_owner_changing_public_category_requires_new_listing_review(
 
     await world.run(change)
     async with db() as session:
-        await KnowbotService(SqlKnowbotRepository(session), public_market=True).summon(
-            owner_subject=BUYER, knowbot_id=str(bot), version="1", runtime="knowbench"
+        await ExpertCatalog(SqlKnowbotRepository(session), public_market=True).detail(
+            BUYER, str(bot), "1"
         )
 
 
@@ -784,25 +766,20 @@ async def test_a_licensed_expert_still_needs_an_approved_publisher(
     await _reapprove(world, publisher_id)
     await world.run(approve)
 
-    async def summon(at: datetime) -> None:
+    async def read_listing(at: datetime) -> None:
         async with db() as session:
-            await KnowbotService(
+            await ExpertCatalog(
                 SqlKnowbotRepository(session), public_market=True, now=lambda: at
-            ).summon(
-                owner_subject=BUYER,
-                knowbot_id=str(bot),
-                version="1",
-                runtime="knowbench",
-            )
+            ).detail(BUYER, str(bot), "1")
 
-    await summon(NOW)
+    await read_listing(NOW)
     await _edit_publisher(world)
     with pytest.raises(NotFoundError):
-        await summon(NOW)
+        await read_listing(NOW)
     await _reapprove(world, publisher_id)
-    await summon(NOW)
+    await read_listing(NOW)
     with pytest.raises(NotFoundError):  # 证照过期，扫表还没跑
-        await summon(datetime(2027, 1, 2, tzinfo=UTC))
+        await read_listing(datetime(2027, 1, 2, tzinfo=UTC))
 
 
 async def test_buying_resumes_where_it_stopped(world: World) -> None:
@@ -1138,33 +1115,13 @@ async def test_a_chosen_demand_can_be_settled_or_closed(
         await svc.choose_response(
             BUYER, another["demand_id"], other_offer["response_id"]
         )
-        settlement = dict(demand_id=ask["demand_id"], response_id=pitch["response_id"])
-        with pytest.raises(BadRequestError, match="chosen response"):
-            await svc.record_summon(
-                buyer=BUYER, knowbot_id=str(bot), version="2", **settlement
-            )
-        with pytest.raises(BadRequestError, match="chosen response"):
-            await svc.record_summon(
-                buyer=BUYER,
-                knowbot_id=str(bot),
-                version="1",
-                demand_id=ask["demand_id"],
-                response_id=other_offer["response_id"],
-            )
-        separate = await svc.record_summon(
-            buyer=BUYER, knowbot_id=str(bot), version="2"
-        )
-        assert separate["demand_id"] is None
-        made = await svc.record_summon(
-            buyer=BUYER, knowbot_id=str(bot), version="1", **settlement
-        )
+        # These selections cannot create a new trade via old expert references.
+        before = await svc.my_trades(BUYER, "buyer")
+        for demand in (ask, another):
+            assert (await svc.demand(BUYER, demand["demand_id"]))["status"] == "chosen"
+        assert (await svc.close_demand(BUYER, ask["demand_id"]))["status"] == "closed"
         assert (await svc.demand(BUYER, another["demand_id"]))["status"] == "chosen"
-        repeated = await svc.record_summon(
-            buyer=BUYER, knowbot_id=str(bot), version="1", **settlement
-        )
-        assert repeated == made
-        assert made is not None and made["demand_id"] == ask["demand_id"]
-        assert (await svc.demand(BUYER, ask["demand_id"]))["status"] == "closed"
+        assert await svc.my_trades(BUYER, "buyer") == before
         # 选定了但不在这里成交：买家直接关
         idle = await svc.create_demand(BUYER, demand_in("knowledge", "不要了"))
         one = await svc.respond(SELLER, idle["demand_id"], ResponseIn(proposal="可以"))
@@ -1418,10 +1375,15 @@ async def test_trade_is_unique_per_buyer_and_version_with_generic_plan(world, ki
             "listing_ref": "test-method@1",
             "title": "Test",
         }
-        first = await repo.add_trade(fields)
-        retry = await repo.add_trade(fields)
-        revised = await repo.add_trade(dict(fields, listing_ref="test-method@2"))
-        another = await repo.add_trade(dict(fields, buyer_subject=OTHER))
+        if kind == "expert":
+            with pytest.raises(ValueError, match="formal"):
+                await repo.add_formal_trade(fields)
+            assert await session.scalar(text("SELECT count(*) FROM trade")) == 0
+            return
+        first = await repo.add_formal_trade(fields)
+        retry = await repo.add_formal_trade(fields)
+        revised = await repo.add_formal_trade(dict(fields, listing_ref="test-method@2"))
+        another = await repo.add_formal_trade(dict(fields, buyer_subject=OTHER))
         assert first["id"] == retry["id"]
         assert len({first["id"], revised["id"], another["id"]}) == 3
         assert await session.scalar(text("SELECT count(*) FROM trade")) == 3

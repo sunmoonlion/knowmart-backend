@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -353,15 +355,16 @@ async def test_self_and_public_colisting_single_card_summon_trade_and_cascades(
             {
                 "knowbench": Source(
                     app="knowbench",
-                    return_url="https://bench.example.test/workbench",
+                    return_url="https://bench.example.test/workbench?mode=chat&ref=expert&formal_method=old&knowbot=old",
                 )
             },
             variant_listing_id=supply_listing_id,
         )
-        assert (
-            f"formal_method={supply_ref['method_id']}%40{supply_ref['version']}"
-            in summoned["return_url"]
-        )
+        query = parse_qs(urlsplit(summoned["return_url"]).query)
+        [returned] = query["formal_method"]
+        assert json.loads(returned) == supply_ref
+        assert query["mode"] == ["expert"]
+        assert set(query) == {"formal_method", "mode"}
 
         # One trade grants the buyer all three references.
         trades = await svc.my_trades(BUYER, "buyer")

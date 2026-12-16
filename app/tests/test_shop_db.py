@@ -21,7 +21,6 @@ from app.application.errors.exceptions import (
     ServiceUnavailableError,
 )
 from app.application.services.expert_catalog import CatalogQuery, ExpertCatalog
-from app.application.services.knowbot_service import KnowbotService
 from app.application.services.market import MarketAdmin, MarketService
 from app.domain.market import (
     BuyIn,
@@ -35,7 +34,7 @@ from app.domain.market import (
 )
 from app.infrastructure.repositories.knowbots import SqlKnowbotRepository
 from app.infrastructure.repositories.market import SqlMarketRepository
-from tests.knowbot_fakes import AllShareable, manifest
+from tests.knowbot_fakes import manifest
 from tests.test_knowbot_repository_db import db, deliver  # noqa: F401
 from tests.test_market_db import (
     BUYER,
@@ -422,19 +421,12 @@ async def test_a_suspended_shop_stops_new_public_dealings_and_keeps_old_trades(
 
     await world.run(blocked)
     async with db() as session:
-        knowbots = KnowbotService(
-            SqlKnowbotRepository(session), public_market=True, bindings=AllShareable()
-        )
-        with pytest.raises(NotFoundError):  # 停店期间别人请不了
-            await knowbots.summon(
-                owner_subject=BUYER, knowbot_id=bot, version="1", runtime="knowbench"
-            )
         catalog = ExpertCatalog(SqlKnowbotRepository(session), public_market=True)
+        with pytest.raises(NotFoundError):
+            await catalog.detail(BUYER, bot, "1")
         assert (await catalog.list(BUYER, CatalogQuery()))["items"] == []
-        own = await knowbots.summon(  # 自己的照样能请
-            owner_subject=SELLER, knowbot_id=bot, version="1", runtime="knowbench"
-        )
-        assert own.version.version == "1"
+        own = await catalog.detail(SELLER, bot, "1")
+        assert own["version"] == "1" and "manifest" not in own
 
     async def restored(svc: MarketService, admin: MarketAdmin) -> None:
         shop = await svc.require_shop(SELLER)
@@ -453,13 +445,9 @@ async def test_a_suspended_shop_stops_new_public_dealings_and_keeps_old_trades(
 
     await world.run(restored)
     async with db() as session:
-        knowbots = KnowbotService(
-            SqlKnowbotRepository(session), public_market=True, bindings=AllShareable()
-        )
-        found = await knowbots.summon(
-            owner_subject=BUYER, knowbot_id=bot, version="1", runtime="knowbench"
-        )
-        assert found.version.version == "1"
+        catalog = ExpertCatalog(SqlKnowbotRepository(session), public_market=True)
+        found = await catalog.detail(BUYER, bot, "1")
+        assert found["version"] == "1" and "summonable" not in found
 
 
 async def test_a_suspended_shop_cannot_answer_or_be_answered(world: ShopWorld) -> None:
@@ -585,17 +573,20 @@ async def test_review_fixes_and_m2_violation_takedown(world: ShopWorld, db) -> N
         with pytest.raises(NotFoundError):
             await catalog.detail(BUYER, str(bot))
 
-    # 2. 并发 record_summon 幂等，唯一索引防多记
-    async def check_summon(svc: MarketService, admin: MarketAdmin) -> None:
+    # 2. 恢复店铺或反复查看原版不产生交易。
+    async def check_restored(svc: MarketService, admin: MarketAdmin) -> None:
         shop = await svc.require_shop(SELLER)
         await admin.restore_shop(str(shop["id"]), ShopDecision(note="恢复"), OPS)
-        t1 = await svc.record_summon(buyer=BUYER, knowbot_id=str(bot), version="1")
-        assert t1 is not None
-        # 第二次同一版不重记，回 None
-        t2 = await svc.record_summon(buyer=BUYER, knowbot_id=str(bot), version="1")
-        assert t2 is None
+        before = await svc.my_trades(BUYER, "buyer")
+        async with db() as session:
+            catalog = ExpertCatalog(
+                SqlKnowbotRepository(session), public_market=True, now=lambda: NOW
+            )
+            for _ in range(2):
+                assert (await catalog.detail(BUYER, str(bot), "1"))["version"] == "1"
+        assert await svc.my_trades(BUYER, "buyer") == before
 
-    await world.run(check_summon)
+    await world.run(check_restored)
 
     # 3. 店名禁止词 NFKC 规范化匹配（含全角/零宽/空格）
     from app.domain.market import shop_name_words

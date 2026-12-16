@@ -59,6 +59,7 @@ from app.domain.market import (
     BuyIn,
     DemandIn,
     ExpertListingIn,
+    FormalReference,
     KnowledgeListingIn,
     LicenseIn,
     MessageIn,
@@ -1567,7 +1568,7 @@ class MarketService:
                         if row.get("method_kind") == "tool"
                         else "formal_expert"
                     )
-                    await self.repo.add_trade(
+                    await self.repo.add_formal_trade(
                         {
                             "kind": trade_kind,
                             "buyer_subject": subject,
@@ -1771,13 +1772,13 @@ class MarketService:
         *,
         variant_listing_id: uuid.UUID | None = None,
     ) -> Row:
-        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+        from urllib.parse import urlencode, urlsplit, urlunsplit
 
         from app.domain.cross_app import clean_origin, known_apps, return_url
 
         origin = clean_origin(source, ref, known_apps=known_apps(sources))
         target = return_url(sources.get(origin.app) if origin else None, origin)
-        if origin is None or target is None:
+        if origin is None or origin.app != "knowbench" or target is None:
             raise BadRequestError(
                 "There is no registered place to return to", code="no_return_target"
             )
@@ -1815,16 +1816,17 @@ class MarketService:
                     code="variant_not_applicable",
                 )
             pin = detail["reference"]
+        # Resolve the exact intake version before recording an acquisition.
+        reference = FormalReference.model_validate(pin)
+        parts = urlsplit(target)
+        # The default ref points to a task on the workbench. This return
+        # starts a new selection, so it carries only the selected version.
+        query = urlencode(
+            {"mode": "expert", "formal_method": reference.model_dump_json()}
+        )
         if not detail["owned"]:
             await self.acquire_formal(viewer, listing_id)
-        parts = urlsplit(target)
-        query = [
-            (k, v)
-            for k, v in parse_qsl(parts.query, keep_blank_values=True)
-            if k != "formal_method"
-        ]
-        query.append(("formal_method", f"{pin['method_id']}@{pin['version']}"))
-        return {"return_url": urlunsplit(parts._replace(query=urlencode(query)))}
+        return {"return_url": urlunsplit(parts._replace(query=query, fragment=""))}
 
     # ================= 专家条目 =================
     async def set_expert_listing(
@@ -1967,62 +1969,6 @@ class MarketService:
             for bot in await self.repo.knowbots_of(subject)
             if str(bot["id"]) in held
         ]
-
-    async def record_summon(
-        self,
-        *,
-        buyer: str,
-        knowbot_id: str,
-        version: str,
-        demand_id: str | None = None,
-        response_id: str | None = None,
-    ) -> Row | None:
-        """按买家与版本记一次成交。只有委托人显式选择的响应才能随成交结案。"""
-        bot = await self.repo.get_knowbot(knowbot_id)
-        if bot is None or bot["owner_subject"] == buyer:
-            return None
-        ref = f"{bot['id']}@{version}"
-        if (
-            demand_id is None
-            and response_id is None
-            and await self.repo.expert_trade(buyer, ref) is not None
-        ):
-            return None
-        async with self.repo.transaction():
-            if (demand_id is None) != (response_id is None):
-                raise BadRequestError(
-                    "A demand and its response are required together",
-                    code="not_the_chosen_offer",
-                )
-            chosen = await self._chosen_demand(
-                buyer,
-                demand_id,
-                "expert",
-                ref,
-                response_id=response_id,
-                seller=bot["owner_subject"],
-            )
-            trade = await self.repo.add_trade(
-                {
-                    "kind": "expert",
-                    "buyer_subject": buyer,
-                    "seller_subject": bot["owner_subject"],
-                    "listing_ref": f"{bot['id']}@{version}",
-                    "title": f"{bot['name']} 第 {version} 版",
-                    "price": bot["price"],
-                    "granted": [],
-                    "demand_id": chosen,
-                    "seller_publisher": await self._publisher_then(bot["publisher_id"]),
-                }
-            )
-            if chosen is not None:
-                if trade["demand_id"] != chosen:
-                    raise _conflict(
-                        "This version already has a separate trade",
-                        "expert_already_acquired",
-                    )
-                await self.repo.update_demand(chosen, status="closed")
-            return trade_view(trade, viewer=buyer)
 
     async def expert_refs_bought(self, buyer: str) -> set[str]:
         """这个人请过（记了成交）的专家版本：{knowbot_id@version}。"""
@@ -2269,9 +2215,7 @@ class MarketService:
             self.repo, listing["publisher_id"], listing["category"], self.now().date()
         ) or shop_closed(await self.repo.shop_of(listing["seller_subject"])):
             raise _conflict("This listing cannot be bought now", "listing_unavailable")
-        demand_id = await self._chosen_demand(
-            subject, body.demand_id, "knowledge", listing_id
-        )
+        demand_id = await self._chosen_demand(subject, body.demand_id, listing_id)
         self._need_vault()
         async with self.repo.transaction():
             listing = await self.repo.get_listing(listing_id, lock=True)
@@ -2681,14 +2625,7 @@ class MarketService:
             raise _missing("knowbot")
 
     async def _chosen_demand(
-        self,
-        subject: str,
-        demand_id: str | None,
-        kind: str,
-        ref: str,
-        *,
-        response_id: str | None = None,
-        seller: str | None = None,
+        self, subject: str, demand_id: str | None, ref: str
     ) -> uuid.UUID | None:
         """从需求响应来的成交：需求是买家的、选中的那家附的就是这一条。"""
         if demand_id is None:
@@ -2697,11 +2634,7 @@ class MarketService:
         if demand is None or demand["buyer_subject"] != subject:
             raise _missing("demand")
         if demand["status"] != "chosen":
-            if demand["status"] != "closed" or kind != "expert" or response_id is None:
-                raise _missing("demand")
-            receipt = await self.repo.expert_trade(subject, ref)
-            if receipt is None or receipt["demand_id"] != demand["id"]:
-                raise _missing("demand")
+            raise _missing("demand")
         response = (
             await self.repo.get_response(str(demand["chosen_response_id"]), lock=True)
             if demand["chosen_response_id"]
@@ -2710,9 +2643,7 @@ class MarketService:
         if (
             response is None
             or response["status"] != "chosen"
-            or (response_id is not None and str(response["id"]) != response_id)
-            or (seller is not None and response["seller_subject"] != seller)
-            or (response["listing_kind"], response["listing_ref"]) != (kind, ref)
+            or (response["listing_kind"], response["listing_ref"]) != ("knowledge", ref)
         ):
             raise BadRequestError(
                 "The chosen response did not offer this listing",
