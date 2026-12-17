@@ -5,6 +5,8 @@ from uuid import UUID
 
 from sqlalchemy import false, or_, select
 
+from app.application.dto.topic_contract import Kind
+from app.application.dto.visit_snapshot import Snapshot, Visitor, selected
 from app.application.errors.exceptions import NotFoundError
 from app.domain.security import Principal
 from app.infrastructure.models.knowbots import Knowbot
@@ -30,26 +32,36 @@ PAGES = (
 SELECTORS = {"version", "demand", "response", "category", "kind"}
 
 
-async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
+async def inspect_position(
+    p: Principal | Visitor, page: str, selectors: dict[str, str]
+) -> Snapshot:
     async with get_postgres().session_factory() as db:
         if page == "shop":
-            value = await db.scalar(
-                select(Shop.updated_at).where(
-                    Shop.owner_subject == p.subject,
-                    Shop.registration_issuer == p.issuer,
+            row = (
+                await db.execute(
+                    select(Shop.updated_at, Shop.id, Shop.name).where(
+                        Shop.owner_subject == p.subject,
+                        Shop.registration_issuer == p.issuer,
+                    )
                 )
+            ).one_or_none()
+            return (
+                selected(row[0], "shop", row[1], row[2])
+                if row
+                else Snapshot("unregistered")
             )
-            return str(value or "unregistered")
         if "/" not in page or page.startswith("publish/"):
-            return "home"
+            return Snapshot("home")
         try:
             key = UUID(page.split("/")[-1])
         except ValueError:
             raise NotFoundError() from None
         today = date.today()
         public = get_settings().public_market_enabled
+        kind: Kind
         if page.startswith("knowbots/formal/"):
-            query = select(FormalListing.updated_at).where(
+            kind = "listing"
+            query = select(FormalListing.updated_at, FormalListing.title).where(
                 FormalListing.id == key,
                 or_(
                     FormalListing.owner_subject == p.subject,
@@ -57,7 +69,8 @@ async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
                 ),
             )
         elif page.startswith("knowbots/"):
-            query = select(Knowbot.updated_at).where(
+            kind = "expert"
+            query = select(Knowbot.updated_at, Knowbot.name).where(
                 Knowbot.id == key,
                 or_(
                     Knowbot.owner_subject == p.subject,
@@ -65,11 +78,13 @@ async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
                 ),
             )
         elif page.startswith("knowledge/"):
-            query = select(KnowledgeListing.updated_at).where(
+            kind = "knowledge"
+            query = select(KnowledgeListing.updated_at, KnowledgeListing.title).where(
                 KnowledgeListing.id == key, *knowledge_on_market(today)
             )
         elif page.startswith("demands/"):
-            query = select(Demand.updated_at).where(
+            kind = "demand"
+            query = select(Demand.updated_at, Demand.title).where(
                 Demand.id == key,
                 or_(
                     Demand.buyer_subject == p.subject,
@@ -77,8 +92,11 @@ async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
                 ),
             )
         else:
-            query = select(Shop.updated_at).where(Shop.id == key, Shop.status == "open")
-        value = await db.scalar(query)
-        if value is None:
+            kind = "shop"
+            query = select(Shop.updated_at, Shop.name).where(
+                Shop.id == key, Shop.status == "open"
+            )
+        row = (await db.execute(query)).one_or_none()
+        if row is None:
             raise NotFoundError()
-        return str(value)
+        return selected(row[0], kind, key, row[1])

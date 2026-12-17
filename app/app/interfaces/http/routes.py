@@ -16,6 +16,7 @@ from app.interfaces.http.internal.delivery_metrics import (
     router as delivery_metrics_router,
 )
 from app.interfaces.http.internal.registration import router as registration_router
+from app.interfaces.http.internal.visit_topics import router as visit_topics_router
 from app.interfaces.http.web.auth import router as web_auth_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
 from app.interfaces.http.web.interactions import router as web_interactions_router
@@ -39,4 +40,5 @@ router.include_router(market_web_router)
 router.include_router(market_admin_router)
 router.include_router(registration_router)
 router.include_router(preferences_router)
+router.include_router(visit_topics_router)
 router.include_router(visits_router)
