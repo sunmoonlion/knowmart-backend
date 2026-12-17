@@ -3,6 +3,7 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Literal
 from uuid import UUID, uuid4
 
 import pytest
@@ -31,7 +32,11 @@ pytestmark = pytest.mark.asyncio
 async def different(check):
     assert check.source == "knowmart" and check.reporter.subject == "seller"
     return ConflictReceipt(
-        check_id=uuid4(), revision=1, result="different", checked_at=datetime.now(UTC)
+        recheck=None,
+        check_id=uuid4(),
+        revision=1,
+        result="different",
+        checked_at=datetime.now(UTC),
     )
 
 
@@ -117,7 +122,11 @@ async def people(db, monkeypatch):
     return actors
 
 
-def command(row, action="claim", **kw):
+def command(
+    row,
+    action: Literal["claim", "handover", "approve", "reject", "revoke"] = "claim",
+    **kw,
+):
     return WorkCommand(
         revision=row["revision"],
         generation=row["generation"],
@@ -134,14 +143,12 @@ async def submit(db, actor, key, cmd, receiver=nobody, *, check=different):
         return result
 
 
-async def queue(db, p, view="available", check=different):
+async def queue(db, p, view: qualification_work.Scope = "available", check=different):
     async with db() as s, s.begin():
-        return {
-            item["kind"]: item
-            for item in (
-                await QualificationWork(s, p, check).queue(view, page=1, limit=20)
-            )["items"]
-        }
+        board = await QualificationWork(s, p, check).queue(view, page=1, limit=20)
+        items = board["items"]
+        assert isinstance(items, list)
+        return {item["kind"]: item for item in items}
 
 
 async def inspect(db, p, row, document=None, *, check=different):
