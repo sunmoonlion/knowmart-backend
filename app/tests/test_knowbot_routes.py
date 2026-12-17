@@ -10,7 +10,6 @@ import app.interfaces.http.middleware.auth as auth_middleware
 from app.application.services.knowbot_service import KnowbotService
 from app.infrastructure.security.relation_auth import (
     ServiceCaller,
-    require_catalog_service,
     require_deliver_service,
     require_demand_service,
     require_summon_service,
@@ -375,12 +374,9 @@ class FakeMarket(DeliveryMarket):
 
 
 @pytest.mark.asyncio
-async def test_find_expert_catalog_and_demands_for_the_user(wired) -> None:
-    """运行方替用户「找专家」、替他发需求（请专家方案设计第 4.9 节）：按关系认调用方，
-    记在这个用户名下。"""
+async def test_retired_catalog_is_absent_and_current_demand_uses_owner(wired) -> None:
     market = FakeMarket()
     app.dependency_overrides[knowbot_routes.market_for_request] = lambda: market
-    app.dependency_overrides[require_catalog_service] = lambda: _caller("knowbench")
     app.dependency_overrides[require_demand_service] = lambda: _caller("knowbench")
     base = f"/api/internal/v1/knowmart/owners/{OWNER}"
     async with client() as c:

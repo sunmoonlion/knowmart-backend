@@ -1,7 +1,7 @@
 """按关系校验其他应用的服务令牌（SDD 0027 P1/P2）。
 
-knowmart 接受四种关系：knowlab 交付专家（deliver）；运行方取专家清单（summon）、
-替用户找专家（catalog）、替用户发需求（demand），这三种现在只有 knowbench。一种
+knowlab 交付专家（deliver）。knowbench 核对正式方法和许可（summon），
+或按用户要求发布需求（demand）。一种
 关系可以有多个调用方：`SERVICE_AUTH_<关系>_CALLERS` 列出调用方，每个调用方一组
 `SERVICE_AUTH_<关系>_<调用方>_AUDIENCE`（调用方的
 client_id，即 Casdoor 给 client_credentials 令牌的 aud）、`_SUBJECT_ALLOWLIST`
@@ -34,7 +34,7 @@ from app.domain.security import Principal
 from app.infrastructure.security.oidc import OidcProviderClient
 from core.config import Settings, get_settings
 
-Relation = Literal["deliver", "summon", "catalog", "demand"]
+Relation = Literal["deliver", "summon", "demand"]
 
 
 CALLER = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
@@ -214,14 +214,6 @@ async def require_summon_service(
     authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> ServiceCaller:
     return await relation_verifier("summon").verify(_bearer(authorization))
-
-
-async def require_catalog_service(
-    authorization: str | None = Header(default=None, alias="Authorization"),
-) -> ServiceCaller:
-    """运行方替用户「找专家」：
-    这个用户请得动的专家的公开信息（请专家方案设计第 4.9 节）。"""
-    return await relation_verifier("catalog").verify(_bearer(authorization))
 
 
 async def require_demand_service(
