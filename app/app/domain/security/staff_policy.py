@@ -96,15 +96,6 @@ ACTIONS = {
     "support_transfer": [
         "knowmart.support"
     ],
-    "billing_read": [
-        "knowmart.finance"
-    ],
-    "settlement": [
-        "knowmart.finance"
-    ],
-    "refund": [
-        "knowmart.finance"
-    ],
     "system_settings": [
         "knowmart.system"
     ],
@@ -151,4 +142,4 @@ PAGES = {
         "knowmart.trade"
     ]
 }
-VERSION = "39337d8c0bccdb2fee50c1e9dc3e180052c06c257d1cacdcdca0f20659a63776"
+VERSION = "985088307438391b3ffb19d2044ea5f9b08552e407e10b87147d6517f7a5c20c"
