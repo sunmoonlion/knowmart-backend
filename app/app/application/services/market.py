@@ -34,6 +34,7 @@ from app.application.errors.exceptions import (
 )
 from app.application.ports.knowbots import KnowbotRepository
 from app.application.ports.market import KnowledgeVault, MarketRepository, Row
+from app.application.services.purchase_locations import locate_purchases, purchase_ref
 from app.domain.knowbots.catalog import (
     BY_CODE,
     CATEGORIES,
@@ -2276,7 +2277,7 @@ class MarketService:
                         seller=trade["seller_subject"],
                         material_id=str(item["seller_item_id"]),
                         buyer=trade["buyer_subject"],
-                        transaction_ref=f"knowmart-trade:{trade['id']}:{n}",
+                        transaction_ref=purchase_ref(trade["id"], n),
                         resale_allowed=trade["resale_allowed"] is True,
                     )
                 except (NotFoundError, ConcurrencyConflictError) as exc:
@@ -2662,11 +2663,30 @@ class MarketService:
         return demand["id"]
 
     # ================= 交易、评价 =================
-    async def my_trades(self, subject: str, role: str) -> list[Row]:
-        found = await self.repo.trades(
-            buyer=subject if role == "buyer" else None,
-            seller=subject if role == "seller" else None,
-        )
+    async def my_trades(
+        self, subject: str, role: str, *, request_id: str | None = None
+    ) -> list[Row]:
+        if role not in ("seller", "buyer"):
+            raise BadRequestError("Invalid trade role", code="invalid_trade_role")
+        if request_id is not None:
+            if role != "buyer":
+                raise BadRequestError(
+                    "Only the buyer can look up a request", code="invalid_trade_role"
+                )
+            original = await self.repo.trade_by_request(subject, request_id)
+            found = (
+                [original]
+                if original
+                and original["buyer_subject"] == subject
+                and original["kind"] == "knowledge"
+                else []
+            )
+        else:
+            found = await self.repo.trades(
+                granting=True,
+                buyer=subject if role == "buyer" else None,
+                seller=subject if role == "seller" else None,
+            )
         refs = await self.shop_refs([t["seller_subject"] for t in found])
         out = []
         for trade in found:
@@ -2688,6 +2708,7 @@ class MarketService:
                     ),
                 }
             )
+        await locate_purchases(self.vault, role, found, out)
         return out
 
     async def _listing_state(self, trade: Row) -> str:
@@ -2751,6 +2772,8 @@ class MarketService:
         trade = await self.repo.get_trade(trade_id)
         if trade is None or trade["buyer_subject"] != subject:
             raise _missing("trade")
+        if trade["status"] == "granting":
+            raise _conflict("Delivery is still pending", "delivery_pending")
         if await self.repo.get_review(trade["id"]) is not None:
             raise _conflict("This trade is already reviewed", "already_reviewed")
         async with self.repo.transaction():
@@ -3297,7 +3320,7 @@ class MarketAdmin:
                         seller=trade["seller_subject"],
                         buyer=trade["buyer_subject"],
                         material_id=str(item["seller_item_id"]),
-                        transaction_ref=f"knowmart-trade:{trade['id']}:{n}",
+                        transaction_ref=purchase_ref(trade["id"], n),
                     )
             except AppException as exc:
                 log.warning(
@@ -3785,6 +3808,11 @@ def trade_view(t: Row, *, viewer: str | None) -> Row:
         "created_at": _iso(t["created_at"]),
     }
     if viewer is not None:
+        if t["kind"] == "knowledge" and t["status"] == "granting":
+            view["pending_files"] = [
+                item.get("name")
+                for item in (t["planned"] or [])[len(view["granted"]) :]
+            ]
         view["role"] = "buyer" if t["buyer_subject"] == viewer else "seller"
     return view
 

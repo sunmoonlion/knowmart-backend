@@ -30,8 +30,10 @@ class FakeMarket:
         self.calls.append(("create_demand", subject, body.title))
         return {"demand_id": "d1", "title": body.title}
 
-    async def my_trades(self, subject: str, role: str) -> list[dict[str, Any]]:
-        self.calls.append(("my_trades", subject, role))
+    async def my_trades(
+        self, subject: str, role: str, *, request_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        self.calls.append(("my_trades", subject, role, request_id))
         return []
 
     async def shops(self, **kw: Any) -> dict[str, Any]:
@@ -125,7 +127,12 @@ async def test_web_endpoints_need_a_session_and_answer_in_an_envelope(market) ->
         )
         trades = await c.get(f"{BASE}/trades", params={"role": "seller"})
         assert trades.json()["items"] == []
-        assert market.calls[-1] == ("my_trades", "user-123", "seller")
+        assert market.calls[-1] == ("my_trades", "user-123", "seller", None)
+        assert (await c.get(f"{BASE}/trades?request_id=retry-0001")).status_code == 200
+        assert market.calls[-1] == ("my_trades", "user-123", "buyer", "retry-0001")
+        assert (
+            await c.get(f"{BASE}/trades?request_id=retry-0001&request_id=retry-0002")
+        ).status_code == 422
         headers = {"Origin": ORIGIN, "X-CSRF-Token": CSRF}
         bad = await c.post(
             f"{BASE}/demands", json={"kind": "expert", "title": "x"}, headers=headers

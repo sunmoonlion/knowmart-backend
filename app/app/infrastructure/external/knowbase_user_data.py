@@ -11,7 +11,7 @@
   `KNOWBASE_USER_DATA_PURCHASE_SERVICE_*`（关系 user-data-purchase），见
   service_client.py：成交后请 knowbase 给买家建使用权，只到成交那一版，不复制；
   后台定时成批核条目里的资料还交给着 knowmart、还能卖（没有卖家本人的令牌，用同一个
-  服务身份；`POST /service/market-offers/check`，knowbase 那头待加，形状见
+  服务身份；`POST /service/market-offers/check`，形状见
   offer_states）；收清单时硬查、后台定时核专家所绑的数据（同一个服务身份；
   `POST /service/expert-bindings/check`，0043 第 4.3 节）。
 knowbase 回 4xx 抛 KnowbaseRefused（带它的 code，调用方转成自己的话）；不可达、5xx 抛
@@ -24,6 +24,7 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 
@@ -109,6 +110,17 @@ class KnowbaseLibrary:
                 "transaction_ref": transaction_ref,
                 "resale_allowed": resale_allowed,
             },
+        )
+
+    async def purchase_locations(
+        self, role: str, items: Sequence[dict[str, Any]]
+    ) -> Any:
+        token = await self._service_token("user-data-purchase")
+        return await self._send(
+            "POST",
+            "/service/purchases/check",
+            token,
+            json={"role": role, "items": items},
         )
 
     async def offer_states(self, items: list[dict[str, str]]) -> Any:
@@ -222,6 +234,35 @@ class KnowbaseVault:
         except KnowbaseRefused as exc:
             raise BadGatewayError("knowbase refused", code=exc.code) from None
         return [material_view(e) for e in entries or [] if isinstance(e, dict)]
+
+    async def purchase_locations(
+        self, role: str, items: Sequence[dict[str, Any]]
+    ) -> dict[str, str | None]:
+        try:
+            reply = await self.client.purchase_locations(role, items)
+            rows = reply.get("items") if isinstance(reply, dict) else None
+            if not isinstance(rows, list) or len(rows) != len(items):
+                raise ValueError
+            out: dict[str, str | None] = {}
+            for item, row in zip(items, rows, strict=True):
+                ref = item["transaction_ref"]
+                if (
+                    not isinstance(row, dict)
+                    or row.get("transaction_ref") != ref
+                    or "holding_id" not in row
+                ):
+                    raise ValueError
+                key = row["holding_id"]
+                if key is not None and (
+                    not isinstance(key, str) or str(UUID(key)) != key
+                ):
+                    raise ValueError
+                out[ref] = key
+            return out
+        except (KnowbaseRefused, ValueError) as exc:
+            raise BadGatewayError(
+                "Invalid purchase check", code="purchase_check_invalid"
+            ) from exc
 
     async def offer_states(
         self, items: Sequence[tuple[str, str]]

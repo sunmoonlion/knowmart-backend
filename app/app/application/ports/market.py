@@ -242,7 +242,7 @@ class MarketRepository(Protocol):
         offset: int = 0,
         granting: bool = False,
     ) -> list[Row]:
-        """成交记录；granting 时连还没办完的也列（运营对账用）。"""
+        """成交记录；granting 时连还没办完的也列（查原交付、运营对账）。"""
         ...
 
     async def bought_without_resale(self, buyer: str) -> set[str]: ...
@@ -279,6 +279,12 @@ class KnowledgeVault(Protocol):
     """
 
     async def materials(self, user_token: str) -> list[Row]: ...
+
+    async def purchase_locations(
+        self, role: str, items: Sequence[Row]
+    ) -> dict[str, str | None]:
+        """只按已知成交行查本人持有编号。无效回空值，无法核实抛错。"""
+        ...
 
     async def offer_states(
         self, items: Sequence[tuple[str, str]]

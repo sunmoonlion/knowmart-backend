@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+from pathlib import Path
 
 import httpx
+import jsonschema
 import pytest
 
 from app.application.errors.exceptions import (
@@ -290,3 +293,61 @@ async def test_the_web_dependency_trades_this_sessions_token(monkeypatch):
     with pytest.raises(ServiceUnavailableError) as caught:
         await middleware.get_web_knowbase_token(session=None, session_id="sid")
     assert caught.value.code == "knowbase_unconfigured"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        [{"transaction_ref": "other", "holding_id": None}],
+        [{"transaction_ref": "tx"}],
+        [{"transaction_ref": "tx", "holding_id": "bad"}],
+        [{"transaction_ref": "tx", "holding_id": None}] * 2,
+        [],
+    ],
+)
+async def test_purchase_locations_reject_incomplete_or_unrelated_reply(reply):
+    kb, _, _ = client(lambda _: httpx.Response(200, json={"items": reply}))
+    with pytest.raises(BadGatewayError):
+        await KnowbaseVault(kb).purchase_locations("buyer", [{"transaction_ref": "tx"}])
+
+
+async def test_purchase_locations_use_read_only_relation_call():
+    holding = "0a4195f6-0d03-464a-997f-693a27ef287e"
+    reply = {
+        "items": [
+            {"transaction_ref": "tx", "holding_id": holding},
+            {"transaction_ref": "gone", "holding_id": None},
+        ]
+    }
+    kb, seen, oidc = client(lambda _: httpx.Response(200, json=reply))
+    lines = [
+        dict(
+            seller="s",
+            buyer="b",
+            material_id="m1",
+            transaction_ref=ref,
+            version_no=1,
+            sha256="a" * 64,
+        )
+        for ref in ("tx", "gone")
+    ]
+    assert await KnowbaseVault(kb).purchase_locations("seller", lines) == {
+        "tx": holding,
+        "gone": None,
+    }
+    assert oidc.calls == ["knowbase:user-data-purchase"]
+    [request] = seen
+    assert request.url.path == "/api/internal/v2/user-data/service/purchases/check"
+    body = json.loads(request.content)
+    assert body == {"role": "seller", "items": lines}
+    check_purchase_contract(body, reply)
+
+
+def check_purchase_contract(body: dict, reply: dict) -> None:
+    root = Path(__file__).resolve().parents[3]
+    pin = json.loads((root / "contracts/knowbase-user-data-lock.json").read_text())
+    raw = (root.parent / pin["provider"] / pin["schema"]).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == pin["sha256"]
+    schema = json.loads(raw)
+    for model, data in [("PurchaseChecksIn", body), ("PurchaseLocationsRead", reply)]:
+        jsonschema.validate(data, schema | {"$ref": f"#/$defs/{model}"})

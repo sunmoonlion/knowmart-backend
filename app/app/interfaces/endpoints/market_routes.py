@@ -365,10 +365,20 @@ async def attach_offer(
 
 @web_router.get("/trades")
 async def my_trades(
-    principal: User, svc: Service, role: Literal["buyer", "seller"] = "buyer"
+    principal: User,
+    svc: Service,
+    request: Request,
+    role: Literal["buyer", "seller"] = "buyer",
+    request_id: str | None = Query(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$"),
 ) -> JSONResponse:
-    """小店「交易记录」：买入的（buyer）、卖出的（seller）。"""
-    return ok(await svc.my_trades(principal.subject, role))
+    """小店查买卖记录，知识购买页凭原请求号查本人交付进度。"""
+    if len(request.query_params.getlist("request_id")) > 1:
+        raise AppException(
+            code="invalid_request_id",
+            status_code=422,
+            msg="Expected a single purchase request",
+        )
+    return ok(await svc.my_trades(principal.subject, role, request_id=request_id))
 
 
 @web_router.post("/trades/{trade_id}/review", status_code=201)

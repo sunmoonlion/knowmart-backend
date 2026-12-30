@@ -93,6 +93,17 @@ class Vault:
             (terms["buyer"], terms["material_id"], terms["transaction_ref"]), None
         )
 
+    async def purchase_locations(self, role, items):
+        return {
+            row["transaction_ref"]: str(
+                uuid.uuid5(uuid.NAMESPACE_URL, role + row["transaction_ref"])
+            )
+            if (row["buyer"], row["material_id"], row["transaction_ref"])
+            in self.holdings
+            else None
+            for row in items
+        }
+
     async def purchase(self, **kw: Any) -> dict[str, Any]:
         """同 knowbase：按买家、资料与交易编号幂等，重发回已建的那条。"""
         material = kw["material_id"]
@@ -808,7 +819,19 @@ async def test_buying_resumes_where_it_stopped(world: World) -> None:
         await world.run(buy)
 
     async def halfway(svc: MarketService, admin: MarketAdmin) -> None:
-        assert await svc.my_trades(BUYER, "buyer") == []  # 没办完不算成交
+        [pending] = await svc.my_trades(BUYER, "buyer")
+        assert pending["status"] == "granting" and pending["granted"][0]["holding_id"]
+        assert pending["pending_files"] == [world.vault.offered["d2"]["name"]]
+        assert await svc.my_trades(BUYER, "buyer", request_id=body.request_id) == [
+            pending
+        ]
+        assert not await svc.my_trades(OTHER, "buyer", request_id=body.request_id)
+        assert not await svc.my_trades(BUYER, "buyer", request_id="other-request")
+        with pytest.raises(BadRequestError):
+            await svc.my_trades(SELLER, "seller", request_id=body.request_id)
+        assert len(world.vault.purchases) == 1
+        with pytest.raises(ConcurrencyConflictError):
+            await svc.review(BUYER, pending["trade_id"], ReviewIn(rating=4))
         [trade] = await admin.trades(1)
         assert trade["status"] == "granting" and len(trade["granted"]) == 1
         # 办到一半的也算买了：不许转卖照样挡
@@ -860,7 +883,23 @@ async def test_buying_resumes_where_it_stopped(world: World) -> None:
     assert len(world.vault.purchases) == 6
 
     async def tally(svc: MarketService, admin: MarketAdmin) -> None:
-        assert len(await svc.my_trades(BUYER, "buyer")) == 3
+        buyer_rows = await svc.my_trades(BUYER, "buyer")
+        assert len(buyer_rows) == 3
+        item = buyer_rows[0]["granted"][0]
+        assert item["version_no"] == 1 and item["holding_id"]
+        assert "transaction_ref" not in item and "sha256" not in item
+        seller_rows = await svc.my_trades(SELLER, "seller")
+        assert seller_rows[0]["granted"][0]["holding_id"] != item["holding_id"]
+        ref = "knowmart-trade:" + buyer_rows[0]["trade_id"] + ":0"
+        del world.vault.holdings[(BUYER, item["item_id"], ref)]
+        after = await svc.my_trades(BUYER, "buyer")
+        assert after[0]["granted"][0]["access"] == "unavailable"
+        assert after[0]["granted"][0].get("holding_id") is None
+        assert after[1]["granted"][0]["holding_id"]
+        svc.vault = None
+        offline = await svc.my_trades(BUYER, "buyer")
+        assert all(t["granted"][0]["access"] == "unconfirmed" for t in offline)
+        assert len(world.vault.purchases) == 6
 
     await world.run(tally)
 
