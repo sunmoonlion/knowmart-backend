@@ -382,3 +382,21 @@ def test_public_review_duty_never_discloses_private_assignment():
             None if value == "private" else value
         )
         assert not {"human_role", "ai_role", "agent_dispatch"}.intersection(public)
+
+
+async def test_originals_require_session_csrf_and_personal_identity(market):
+    from uuid import uuid4
+
+    from app.interfaces.endpoints.public_originals import get_web_knowbase_token
+
+    body = dict(
+        operation=str(uuid4()), material_id=str(uuid4()), version_no=1, revision=0
+    )
+    async with client(None) as c:
+        assert (await c.get(BASE + "/originals")).status_code == 401
+    async with client() as c:
+        assert (await c.post(BASE + "/favorites", json=body)).status_code == 403
+        app.dependency_overrides[get_web_knowbase_token] = lambda: "delegated-user"
+        assert (
+            await c.post(BASE + "/favorites", json=dict(body, subject="other"))
+        ).status_code == 422

@@ -276,22 +276,30 @@ class TradingAuth:
 
 
 async def test_the_web_dependency_trades_this_sessions_token(monkeypatch):
+    from types import SimpleNamespace
+
     from app.interfaces.http.middleware import auth as middleware
-    from core.config import Settings
+    from tests.test_auth_routes_security import session
 
     trading = TradingAuth()
     monkeypatch.setattr(middleware, "web_auth_service", trading)
     monkeypatch.setattr(
         middleware,
         "get_settings",
-        lambda: Settings(_env_file=None, knowbase_user_audience="knowbase-client"),
+        lambda: SimpleNamespace(knowbase_user_audience="knowbase-client"),
     )
-    token = await middleware.get_web_knowbase_token(session=None, session_id="sid")
+    token = await middleware.get_web_knowbase_token(
+        session=session("web"), session_id="sid"
+    )
     assert token == "for-knowbase"
     assert trading.calls == [("sid", "knowbase-client")]
-    monkeypatch.setattr(middleware, "get_settings", lambda: Settings(_env_file=None))
+    monkeypatch.setattr(
+        middleware, "get_settings", lambda: SimpleNamespace(knowbase_user_audience="")
+    )
     with pytest.raises(ServiceUnavailableError) as caught:
-        await middleware.get_web_knowbase_token(session=None, session_id="sid")
+        await middleware.get_web_knowbase_token(
+            session=session("web"), session_id="sid"
+        )
     assert caught.value.code == "knowbase_unconfigured"
 
 
@@ -344,10 +352,76 @@ async def test_purchase_locations_use_read_only_relation_call():
 
 
 def check_purchase_contract(body: dict, reply: dict) -> None:
+    check_provider_contract("PurchaseChecksIn", body)
+    check_provider_contract("PurchaseLocationsRead", reply)
+
+
+def check_provider_contract(model: str, data: dict) -> None:
     root = Path(__file__).resolve().parents[3]
     pin = json.loads((root / "contracts/knowbase-user-data-lock.json").read_text())
     raw = (root.parent / pin["provider"] / pin["schema"]).read_bytes()
     assert hashlib.sha256(raw).hexdigest() == pin["sha256"]
     schema = json.loads(raw)
-    for model, data in [("PurchaseChecksIn", body), ("PurchaseLocationsRead", reply)]:
-        jsonschema.validate(data, schema | {"$ref": f"#/$defs/{model}"})
+    jsonschema.validate(data, schema | {"$ref": f"#/$defs/{model}"})
+
+
+async def test_market_favorites_use_subject_exchange_and_no_raw_reply():
+    from uuid import uuid4
+
+    from app.infrastructure.external.public_originals import (
+        PublicOriginals,
+        SaveOriginal,
+    )
+
+    request = SaveOriginal(
+        operation=uuid4(), material_id=uuid4(), version_no=3, revision=2
+    )
+    body = request.model_dump(mode="json")
+    reply = dict(body, saved=True, revision=3)
+    cards = {
+        "items": [
+            dict(
+                material_id=body["material_id"],
+                version_no=3,
+                name="data.csv",
+                channel="feed",
+                revision=2,
+                saved=False,
+            )
+        ],
+        "more": False,
+    }
+    for model, data in [
+        ("FavoriteDecision", body),
+        ("FavoriteReceipt", reply),
+        ("PublicCards", cards),
+    ]:
+        check_provider_contract(model, data)
+    seen = []
+
+    def respond(req: httpx.Request) -> httpx.Response:
+        assert req.headers["authorization"] == "Bearer delegated-user"
+        seen.append(req.method)
+        if req.url.path.endswith("/public-cards"):
+            assert req.url.params["q"] == "?&q=x"
+            return httpx.Response(200, json=cards | {"shop": "private"})
+        if req.method == "POST":
+            assert json.loads(req.content) == body
+        return httpx.Response(200, json=reply)
+
+    kb = PublicOriginals(
+        {"KNOWBASE_INTERNAL_URL": URL}, transport=httpx.MockTransport(respond)
+    )
+    assert (await kb.browse("delegated-user", "?&q=x", 1)).model_dump(
+        mode="json"
+    ) == cards
+    assert (await kb.save("delegated-user", request)).model_dump(mode="json") == reply
+    assert (await kb.lookup("delegated-user", request.operation)).model_dump(
+        mode="json"
+    ) == reply
+    reply["operation"] = str(uuid4())
+    with pytest.raises(BadGatewayError):
+        await kb.save("delegated-user", request)
+    with pytest.raises(BadGatewayError):
+        await kb.lookup("delegated-user", request.operation)
+    assert seen == ["GET", "POST", "GET", "POST", "GET"]
