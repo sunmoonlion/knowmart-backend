@@ -396,8 +396,18 @@ class FormalPlanningWindow(Strict):
 
 
 class DirectoryLabels(Strict):
+    model_config = ConfigDict(str_strip_whitespace=False)
     owner_subject: str = Field(min_length=1, max_length=512)
+    purpose: Literal["labels", "planning_scope"]
     references: list[FormalReference] = Field(max_length=100)
+
+    @model_validator(mode="after")
+    def check_scope(self) -> DirectoryLabels:
+        if self.purpose == "planning_scope" and self.references:
+            raise ValueError(
+                "A planning scope covers the caller's entire eligible directory"
+            )
+        return self
 
 
 class FormalUseQuery(Strict):

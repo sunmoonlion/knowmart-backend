@@ -12,7 +12,8 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import case, false, func, or_, select, text, tuple_, update
+from sqlalchemy import Text, case, false, func, or_, select, text, tuple_, update
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -233,6 +234,11 @@ class SqlMarketRepository:
     async def directory_labels(self, subject, references, today, public):
         if not references:
             return []
+        pins = [(r.method_id, r.version, r.digest) for r in references]
+        stmt = self._directory_labels(subject, pins, today, public)
+        return [dict(r) for r in (await self.session.execute(stmt)).mappings()]
+
+    def _directory_labels(self, subject, pins, today, public):
         owner = FormalListing.owner_subject == subject
         purchased = (
             select(FormalAcquisition.listing_id)
@@ -263,9 +269,7 @@ class SqlMarketRepository:
             .outerjoin(MethodClassification, self.classification_join())
             .where(
                 visible,
-                tuple_(*pin).in_(
-                    [(r.method_id, r.version, r.digest) for r in references]
-                ),
+                tuple_(*pin).in_(pins),
             )
             .distinct(*pin)
             .order_by(
@@ -287,7 +291,28 @@ class SqlMarketRepository:
                 FormalListing.id,
             )
         )
-        return [dict(r) for r in (await self.session.execute(stmt)).mappings()]
+        return stmt
+
+    async def planning_revision(self, subject: str, today: date, public: bool) -> str:
+        """Use the same eligibility and category decisions in one database snapshot."""
+        pins = self._usable_pins(
+            subject, today=today, public=public, include_acquired=True
+        )
+        labels = self._directory_labels(subject, pins, today, public).subquery().c
+        identity = (labels.method_id, labels.version, labels.digest)
+        ordered = func.jsonb_agg(
+            aggregate_order_by(
+                func.jsonb_build_array(*identity, labels.method_kind, labels.category),
+                *identity,
+            )
+        )
+        document = func.coalesce(ordered.cast(Text), "[]")
+        result = await self.session.scalar(
+            select(func.encode(func.sha256(func.convert_to(document, "UTF8")), "hex"))
+        )
+        if not isinstance(result, str):
+            raise RuntimeError("Missing planning directory revision")
+        return result
 
     async def classify_method(self, row, code):
         values = {
@@ -493,6 +518,22 @@ class SqlMarketRepository:
         offset=0,
         limit=None,
     ):
+        stmt = self._usable_pins(
+            owner,
+            today=today,
+            public=public,
+            include_acquired=include_acquired,
+            codes=codes,
+            references=references,
+        )
+        if limit is not None:
+            stmt = stmt.offset(offset).limit(limit)
+        rows = (await self.session.execute(stmt)).mappings()
+        return [dict(row) for row in rows]
+
+    def _usable_pins(
+        self, owner, *, today, public, include_acquired, codes=None, references=None
+    ):
         # Apply public qualification before slicing, so unrelated listings and
         # suspended publishers consume none of this buyer's planning window.
         qualified = FormalListing.scope == "self"
@@ -530,13 +571,9 @@ class SqlMarketRepository:
             versions = owned.union(acquired).subquery()
         else:
             versions = owned.distinct().subquery()
-        stmt = select(versions).order_by(
+        return select(versions).order_by(
             versions.c.method_id, versions.c.version, versions.c.digest
         )
-        if limit is not None:
-            stmt = stmt.offset(offset).limit(limit)
-        rows = (await self.session.execute(stmt)).mappings()
-        return [dict(row) for row in rows]
 
     async def formal_listing(self, listing_id, *, lock=True):
         stmt = select(FormalListing).where(FormalListing.id == listing_id)

@@ -1479,7 +1479,19 @@ async def test_formal_acquire_requires_current_authority_and_exact_buyer(world):
         assert page == {"owner_subject": subject, "references": eligible, "more": False}
         return eligible
 
+    from app.domain.market import DirectoryLabels
+
+    async def buyer_revision():
+        response = await call(
+            "directory_labels",
+            DirectoryLabels(
+                purpose="planning_scope", owner_subject=BUYER, references=[]
+            ),
+        )
+        return response["planning_revision"]
+
     assert not await planning(BUYER)
+    empty_revision = await buyer_revision()
 
     with pytest.raises(NotFoundError):
         await call("acquire_formal", BUYER, listing, runtime=True, skill=reference)
@@ -1518,6 +1530,8 @@ async def test_formal_acquire_requires_current_authority_and_exact_buyer(world):
     )
     assert await planning(BUYER) == [reference]
     assert not await planning(OTHER)
+    acquired_revision = await buyer_revision()
+    assert acquired_revision != empty_revision
     assert not await shared(BUYER)
     await call(
         "permit_incubation", SELLER, listing, IncubationPermission(scope="acquired")
@@ -1556,6 +1570,7 @@ async def test_formal_acquire_requires_current_authority_and_exact_buyer(world):
         await fetching
     assert await planning(BUYER) == [reference]
     assert not await planning(OTHER)
+    assert await buyer_revision() == acquired_revision
     assert not await catalog(True)
     runtime.slow = False
     assert not await shared(BUYER)
@@ -1566,6 +1581,7 @@ async def test_formal_acquire_requires_current_authority_and_exact_buyer(world):
     )
     await _edit_publisher(world)
     assert not await planning(BUYER)
+    assert await buyer_revision() == empty_revision
     with pytest.raises(NotFoundError):
         await call("acquire_formal", BUYER, listing)
     with pytest.raises(NotFoundError):
@@ -1712,8 +1728,28 @@ async def test_typed_catalog_uses_frozen_kind_and_visible_listings(world):
         listing_id = tools["items"][0]["listing_id"]
         with pytest.raises(NotFoundError):
             await svc.classify_method(OTHER, listing_id, "results.aggregate")
-        await svc.classify_method(SELLER, listing_id, "results.aggregate")
         from app.domain.market import DirectoryLabels, FormalPlanningWindow
+
+        async def revision(subject):
+            view = await svc.directory_labels(
+                DirectoryLabels(
+                    owner_subject=subject, purpose="planning_scope", references=[]
+                )
+            )
+            assert view["items"] == [] and len(view["planning_revision"]) == 64
+            return view["planning_revision"]
+
+        before, other = await revision(SELLER), await revision(OTHER)
+        assert before == await revision(SELLER)
+        with pytest.raises(ValueError):
+            DirectoryLabels(
+                owner_subject=SELLER,
+                purpose="planning_scope",
+                references=[expert.reference],
+            )
+        await svc.classify_method(SELLER, listing_id, "results.aggregate")
+        assert before != await revision(SELLER)
+        assert other == await revision(OTHER)
 
         query = FormalPlanningWindow(
             owner_subject=SELLER, limit=10, topic_terms=["汇总"]
@@ -1727,9 +1763,12 @@ async def test_typed_catalog_uses_frozen_kind_and_visible_listings(world):
         for who, expected in [(SELLER, 1), (OTHER, 0)]:
             tags = await svc.directory_labels(
                 DirectoryLabels(
-                    owner_subject=who, references=[tools["items"][0]["reference"]]
+                    owner_subject=who,
+                    purpose="labels",
+                    references=[tools["items"][0]["reference"]],
                 )
             )
+            assert tags["planning_revision"] is None
             assert len(tags["items"]) == expected
             assert {c["group"] for c in tags["categories"]["tool"]} >= {
                 "results",
@@ -1754,7 +1793,9 @@ async def test_typed_catalog_uses_frozen_kind_and_visible_listings(world):
         )
         assert (await read(SELLER, "expert", "analysis"))["total"] == 1
         expert_tags = await svc.directory_labels(
-            DirectoryLabels(owner_subject=SELLER, references=[expert.reference])
+            DirectoryLabels(
+                owner_subject=SELLER, purpose="labels", references=[expert.reference]
+            )
         )
         assert expert_tags["items"][0]["category"] == "analysis.statements"
         for number in range(26):

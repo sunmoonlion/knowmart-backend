@@ -58,6 +58,7 @@ from app.domain.market import (
     LICENSE_REMIND_DAYS,
     BuyIn,
     DemandIn,
+    DirectoryLabels,
     ExpertListingIn,
     FormalReference,
     KnowledgeListingIn,
@@ -792,16 +793,25 @@ class MarketService:
                 "next": str(rows[limit - 1]["id"]) if len(rows) > limit else None,
             }
 
-    async def directory_labels(self, body):
+    async def directory_labels(self, body: DirectoryLabels) -> dict[str, Any]:
         async with self.repo.transaction():
-            rows = await self.repo.directory_labels(
-                body.owner_subject,
-                body.references,
-                self.now().date(),
-                self.public_market,
-            )
+            today = self.now().date()
+            revision = None
+            rows = []
+            if body.purpose == "planning_scope":
+                revision = await self.repo.planning_revision(
+                    body.owner_subject, today, self.public_market
+                )
+            elif body.references:
+                rows = await self.repo.directory_labels(
+                    body.owner_subject,
+                    body.references,
+                    today,
+                    self.public_market,
+                )
         return {
             "subject": body.owner_subject,
+            "planning_revision": revision,
             "categories": {
                 kind: [category_view(c.code, tool=kind == "tool") for c in choices]
                 for kind, choices in (
